@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "points": [
+    {
+      "id": "qq.execution_failed",
+      "operation": "QQ message execution",
+      "trigger": "Confirmed terminal execution failure with a QQ failure reply",
+      "source": "agent-conversations.ts",
+      "symbol": "refresh",
+      "fields": ["pointId", "eventId", "count", "firstAt", "lastAt"],
+      "windowMs": 60000,
+      "maxCount": 1000
+    }
+  ]
+}

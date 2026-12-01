@@ -1,40 +1,36 @@
 {
   "schema": 1,
   "source": [
-    "LICENSE",
     "agent-conversations.ts",
     "approval-test.ts",
+    "bind-code.ts",
     "bot.ts",
+    "build-observations.ts",
     "bun.lock",
+    "chat-conversations.ts",
+    "configuration.ts",
     "conversations.ts",
     "delivery.ts",
+    "DEVELOPMENT.md",
     "format-test.ts",
     "index.ts",
-    "kernel-client.ts",
-    "memory.ts",
+    "LICENSE",
+    "migrate-storage.ts",
     "module.json",
     "official.ts",
+    "observation-declarations.json",
+    "observations.ts",
     "offline-harness.ts",
     "package.json",
-    "page.ts",
-    "preferences.ts",
     "regression-test.ts",
     "relay.ts",
-    "settings.bun.test.ts",
     "test.ts",
-    "ui-settings.ts",
-    "unconfigured-harness.ts",
-    "chat-sync.ts",
-    "chat-sync-test.ts",
-    ".gitignore",
-    "CHAT-SYNC.md"
+    "unconfigured-harness.ts"
   ],
-  "artifacts": [],
+  "artifacts": [{ "path": "observation-points.json", "sha256": "be32d7c9ab328de5f2e05f76d76999e517fcf4c3aa7520c795886cce2be3eacc" }],
   "build": {
-    "commands": [
-      "bun install --frozen-lockfile"
-    ],
-    "toolchain": "Bun 1.4.2; current host Chrona SDK",
-    "target": "linux x64 Chrona module"
+    "commands": ["bun build-observations.ts"],
+    "toolchain": "Bun with the Chrona SDK supplied by the host",
+    "target": "trusted-local host"
   }
 }

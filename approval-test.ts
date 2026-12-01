@@ -1,9 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Offline author test: drives the untyped fake kernel. */
 import { strict as assert } from "node:assert";
-// @ts-expect-error Chrona supplies the test kernel at run time.
 import { paths } from "chrona/testing";
 import { createQqBotState, createQqBotHandler, parseApprovalDecision } from "./bot";
-import { createRelay } from "./relay";
+import { approvalBinding, createRelay } from "./relay";
 
 const now = new Date("2026-10-27T05:00:00Z");
 const state = createQqBotState(paths.data, "123456");
@@ -12,14 +11,21 @@ assert.equal((await state.redeem("owner", challenge.code, now)).ok, true);
 const binding = (await state.binding())!;
 const id = "abcdef12-1234-1234-1234-123456789abc", title = "删除远程备份";
 let failure: unknown = null;
+let authorized = true, revokeBeforeSubmit = false;
 let open = [{ id, title }];
 const calls: any[] = [], replies: string[] = [];
 const relay = createRelay({ publicUrl: null, download: async () => { throw new Error("no downloads"); },
   notify: async () => { throw new Error("Approval replies must not send a separate notice"); },
   call: async (target, args) => {
     calls.push({ target, args });
-    if (target === "approvals.list") return { items: open, nextCursor: null };
-    if (target === "approvals.resolve" && failure) throw failure;
+    if (target === 'notify.approval-decision') {
+      if (failure) throw failure;
+      if (revokeBeforeSubmit) authorized = false;
+      if (!authorized) return { status: 'forbidden' };
+      const matches = open.filter(item => item.id.startsWith(String(args.approval)));
+      if (matches.length !== 1) return { status: matches.length ? 'ambiguous' : 'missing' };
+      return { status: 'resolved', title: matches[0]!.title };
+    }
     return null;
   },
 });
@@ -48,7 +54,14 @@ assert.equal(await text("拒绝 abcdef12"), `【Chrona】已拒绝：${title}`);
 assert.equal(await click("once"), `【Chrona】已批准：${title}`);
 assert.equal(parseApprovalDecision({ button: `approval:${id}:always` }), null);
 assert.equal(await click("deny"), `【Chrona】已拒绝：${title}`);
-assert.deepEqual(calls.at(-1), { target: "approvals.resolve", args: { approval: id, decision: "deny" } });
+assert.deepEqual(calls.at(-1), { target: 'notify.approval-decision', args: { channel: 'chrona_qqbot', binding: approvalBinding(binding), approval: id, decision: 'deny' } });
+revokeBeforeSubmit = true;
+assert.match(await click('deny'), /未获审批授权/);
+revokeBeforeSubmit = false;
+const blockedCalls = calls.length;
+assert.match(await click('once'), /未获审批授权/);
+assert.equal(calls.length, blockedCalls + 1);
+authorized = true;
 failure = new Error("failed");
 assert.equal(await text("批准 abcdef12"), "【Chrona】审批未处理，请在网页上操作。");
 await assert.rejects(click("once"), e => e === failure);

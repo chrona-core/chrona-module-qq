@@ -124,7 +124,7 @@ export async function ackQqInteraction({ tokens, id, fetch = globalThis.fetch }:
 
 type WebSocketLike = { readyState: number; send(data: string): void; close(code?: number): void; addEventListener(type: string, listener: (event: { data?: unknown; code?: number }) => void): void };
 export type QqAttachment = { url: string; name: string; mime: string; size?: number };
-export type QqC2cMessage = { id: string; openid: string; content: string; quoted: string; timestamp: string; quotedId?: string; attachments?: QqAttachment[] };
+export type QqC2cMessage = { id: string; openid: string; content: string; quoted: string; timestamp: string; quotedId?: string; receivedAt?: string; attachments?: QqAttachment[] };
 
 const attachmentSizeCap = 20 * 1024 * 1024;
 function attachmentUrl(attachment: QqAttachment): URL {
@@ -268,7 +268,12 @@ export function createQqGateway({ appId, tokens, onMessage, onInteraction, fetch
       ws.addEventListener("error", () => finish(0));
     });
   }
-  function markReady(event: string) { status.state = "ready"; status.readyAt = now().toISOString(); status.resumable = sessionId !== null; log(event, { appId }); }
+  function markReady(event: string) {
+    status.state = "ready";
+    if (event === 'qq.ready' || status.readyAt === null) status.readyAt = now().toISOString();
+    status.resumable = sessionId !== null;
+    log(event, { appId });
+  }
 
   const stopped = () => !running;
   /** After a closed session: remember what the close code means and wait out the backoff. */

@@ -6,13 +6,16 @@ import { createAgentConversations } from "./agent-conversations";
 import type { QqBinding, QqChatPort, QqReplyItem } from "./bot";
 type Call = (target: string, args: Record<string, unknown>, options?: { key?: string }) => Promise<unknown>;
 
-type Route = { owner: string; workspace: string };
-type State = { version: 1; routes: Record<string, Route>; deliveries: Partial<Record<string, "pending" | "accepted" | "withheld">> };
+type Route = { owner: string; workspace: string; receivedAt?: string };
+const deliveryStates = ["pending", "accepted", "withheld", "platform-accepted", "platform-rejected", "retryable-rejection", "outbox-queued", "outcome-unknown"] as const;
+type DeliveryState = typeof deliveryStates[number];
+type DeliveryOutcome = "accepted" | "rejected" | "uncertain";
+type State = { version: 1; routes: Record<string, Route>; deliveries: Partial<Record<string, DeliveryState>> };
 function parseDeliveryJournal(text: string): State {
   const state = JSON.parse(text) as { version?: number; routes?: Record<string, Route | null> | null; deliveries?: Record<string, string> | null } | null;
   if (state?.version !== 1 || !state.routes || !state.deliveries || typeof state.routes !== "object" || typeof state.deliveries !== "object" || Array.isArray(state.routes) || Array.isArray(state.deliveries)
     || Object.values(state.routes).some(route => !route || typeof route.owner !== "string" || typeof route.workspace !== "string")
-    || Object.values(state.deliveries).some(value => !["pending", "accepted", "withheld"].includes(value))) throw new Error("Invalid QQ conversation delivery journal");
+    || Object.values(state.deliveries).some(value => !(deliveryStates as readonly string[]).includes(value))) throw new Error("Invalid QQ conversation delivery journal");
   return state as State;
 }
 async function readAttachment(contentDir: string, ref: string) {
@@ -34,8 +37,8 @@ async function readAttachment(contentDir: string, ref: string) {
     return bytes.subarray(0, size);
   } finally { await handle.close(); }
 }
-export function createQqConversations(options: { dataDir: string; contentDir: string; call: Call; binding: () => Promise<QqBinding | null>; deliver: (item: QqReplyItem) => Promise<unknown> }) {
-  const app = createAgentConversations({ source: "qq", dataDir: options.dataDir, call: (target, args = {}, callOptions) => options.call(target, args, callOptions), reply: () => {} });
+export function createQqConversations(options: { dataDir: string; contentDir: string; call: Call; binding: () => Promise<QqBinding | null>; deliver: (item: QqReplyItem) => Promise<unknown>; executionFailed?: (runId: string) => void }) {
+  const app = createAgentConversations({ source: "qq", dataDir: options.dataDir, call: (target, args = {}, callOptions) => options.call(target, args, callOptions), reply: () => {}, executionFailed: options.executionFailed });
   const directory = join(options.dataDir, "conversation-delivery"), path = join(directory, "state.json");
   let queue = Promise.resolve<unknown>(undefined);
   function serial<T>(work: () => Promise<T>) { const next = queue.then(work); queue = next.catch(() => {}); return next; }
@@ -52,12 +55,42 @@ export function createQqConversations(options: { dataDir: string; contentDir: st
   async function bound() { const binding = await options.binding(); if (!binding) throw new Error("QQ owner is not bound"); return binding; }
   return {
     app,
+    requestStatus: async (requestId?: string) => {
+      if (requestId !== undefined && (!requestId || requestId.length > 200)) throw new Error("Invalid QQ request identifier");
+      const binding = await options.binding(), state = await load();
+      if (!binding) return { received: false };
+      const route = requestId && Object.hasOwn(state.routes, requestId) ? state.routes[requestId] : undefined;
+      if (requestId && (route?.owner !== binding.openid || route.workspace !== binding.workspaceId)) return { received: false };
+      const latest = requestId ?? Object.entries(state.routes)
+        .filter(([, seen]) => seen.owner === binding.openid && seen.workspace === binding.workspaceId && typeof seen.receivedAt === "string")
+        .sort(([, a], [, b]) => b.receivedAt!.localeCompare(a.receivedAt!))[0]?.[0];
+      if (!latest) return { received: false };
+      const snapshot = await app.requestSnapshot(key(binding.openid), latest);
+      const currentBinding = await options.binding();
+      if (currentBinding?.openid !== binding.openid || currentBinding.workspaceId !== binding.workspaceId) return { received: false };
+      const reply = snapshot?.reply;
+      const recorded = reply ? state.deliveries[reply.messageId] : undefined;
+      return { received: true, requestId: latest, receivedAt: state.routes[latest]?.receivedAt ?? null, selection: requestId ? "exact" : "latest-recorded", sessionId: snapshot?.sessionId ?? null, supplemental: snapshot?.supplemental ?? null,
+        execution: snapshot?.execution ?? null, replyGenerated: reply?.generated ?? false, replyId: reply?.messageId ?? null,
+        delivery: reply?.platformReceipt?.startsWith("qq:out:") ? "platform-accepted" : recorded === "accepted" ? "legacy-unclassified" : recorded ?? "no-evidence" };
+    },
+    recordDeliveryOutcome: (requestId: string, messageId: string, outcome: DeliveryOutcome, retryable = false) => serial(async () => {
+      const binding = await options.binding(), state = await load();
+      const route = Object.hasOwn(state.routes, requestId) ? state.routes[requestId] : undefined;
+      if (!binding || route?.owner !== binding.openid || route.workspace !== binding.workspaceId || !state.deliveries[messageId]) return;
+      const snapshot = await app.requestSnapshot(key(binding.openid), requestId);
+      if (snapshot?.reply?.messageId !== messageId || state.deliveries[messageId] === "platform-accepted") return;
+      state.deliveries[messageId] = outcome === "accepted" ? "platform-accepted" : outcome === "uncertain" ? "outcome-unknown" : retryable ? "retryable-rejection" : "platform-rejected";
+      await save(state);
+    }),
     send: (input: Omit<Parameters<QqChatPort["send"]>[0], "attachments"> & { attachments?: unknown[] }) => serial(async () => {
-      const binding = await bound(), state = await load(), route = { owner: binding.openid, workspace: input.workspaceId };
+      const binding = await bound(), state = await load(), route = { owner: binding.openid, workspace: input.workspaceId, receivedAt: new Date().toISOString() };
       const prior = Object.hasOwn(state.routes, input.externalId) ? state.routes[input.externalId] : undefined;
       if (prior && (prior.owner !== route.owner || prior.workspace !== route.workspace)) throw new Error("QQ message delivery owner changed");
       if (!prior && Object.keys(state.routes).length >= 100000) throw new Error("QQ delivery journal is full");
-      Object.defineProperty(state.routes, input.externalId, { value: route, enumerable: true, configurable: true, writable: true }); await save(state);
+      if (!prior) {
+        Object.defineProperty(state.routes, input.externalId, { value: route, enumerable: true, configurable: true, writable: true }); await save(state);
+      }
       await app.send({ key: key(binding.openid), text: input.text || "请查看附件。", requestKey: input.externalId, attachments: input.attachments, quotedExternalId: input.quotedExternalId });
       return {};
     }),
@@ -88,15 +121,38 @@ export function createQqConversations(options: { dataDir: string; contentDir: st
         const route = Object.hasOwn(state.routes, message.inReplyTo) ? state.routes[message.inReplyTo] : undefined, binding = await options.binding();
         // A restart or replacement owner never authorizes delivery of someone else's pending result.
         if (!route || !binding || route.owner !== binding.openid || route.workspace !== binding.workspaceId) { state.deliveries[message.id] = "withheld"; await save(state); continue; }
-        state.deliveries[message.id] = "pending"; await save(state);
         items.push({ owner: route.owner, workspace: route.workspace, sessionId: session.id, messageId: message.id, text: message.text, inReplyTo: message.inReplyTo, attachments: [] });
       }
       return items;
       });
       for (const item of items) {
         // Delivery may call back into this entry. Keep its handler queue free.
-        await options.deliver(item);
-        await serial(async () => { const state = await load(); state.deliveries[item.messageId] = "accepted"; await save(state); });
+        const claimed = await serial(async () => {
+          const state = await load();
+          if (state.deliveries[item.messageId]) return false;
+          const binding = await options.binding();
+          if (binding?.openid !== item.owner || binding.workspaceId !== item.workspace) return false;
+          state.deliveries[item.messageId] = "pending";
+          await save(state);
+          return true;
+        });
+        if (!claimed) continue;
+        const outcome = await options.deliver(item).catch(async error => {
+          await serial(async () => { const state = await load(); if (state.deliveries[item.messageId] === "pending") { state.deliveries[item.messageId] = "outcome-unknown"; await save(state); } });
+          throw error;
+        });
+        await serial(async () => {
+          const state = await load();
+          if (state.deliveries[item.messageId] !== "pending") return; // The outbox may already have recorded its result.
+          switch (outcome) {
+            case "passive": state.deliveries[item.messageId] = "platform-accepted"; break;
+            case "outbox": state.deliveries[item.messageId] = "outbox-queued"; break;
+            case "unbound": case "unconfigured": state.deliveries[item.messageId] = "withheld"; break;
+            case "rejected": state.deliveries[item.messageId] = "platform-rejected"; break;
+            default: state.deliveries[item.messageId] = "outcome-unknown";
+          }
+          await save(state);
+        });
       }
     },
   };

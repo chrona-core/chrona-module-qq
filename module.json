@@ -1,29 +1,43 @@
 {
   "name": "qq",
-  "description": "Chrona's private QQ bot: owner binding, the qq:dm conversation (module-owned, using Agent execution), approval buttons, and the QQ channel for the notify module.",
+  "description": "Chrona's private QQ bot: owner binding, the Chat-backed private conversation, approval buttons, and the QQ channel for the notify module.",
   "entry": "index.ts",
   "content": true,
   "keepAlive": true,
   "activated": true,
-  "secrets": [
-    "qq_bot"
-  ],
-  "authority": "owner",
+  "scopes": [],
   "uses": [
-    "*",
-    "agent.read",
-    "agent.stop",
-    "agent.run",
-    "agent.write",
-    "modules.describe",
-    "approvals.list",
-    "approvals.resolve",
+    "chat.channel-open",
+    "chat.channel-send",
+    "chat.channel-status",
+    "chat.channel-record-notice",
+    "notify.approval-decision",
+    "notify.follow-up-access",
+    "mind.follow-up-authorized",
     "notify.channel",
-    "notify.send",
-    "web.page-set",
-    "chat.qq-sync"
+    "notify.send"
   ],
   "tools": [
+    {
+      "name": "observation-points",
+      "description": "Read the observation inventory shipped with this exact application version.",
+      "visibility": ["modules"],
+      "readOnly": true,
+      "parameters": {"type": "object", "properties": {}},
+      "output": {"type": "object", "properties": {"json": {"type": "string"}}, "required": ["json"], "additionalProperties": false}
+    },
+    {
+      "name": "follow-up-status",
+      "description": "Read proof of the original notification and its correlated owner reply for Notify.",
+      "visibility": ["modules"],
+      "idempotent": true,
+      "retainInput": false,
+      "parameters": { "type": "object", "required": ["key"], "properties": { "key": { "type": "string" } } },
+      "output": { "type": "object", "required": ["receipt", "acceptedAt", "reply", "coveredThrough"], "properties": {
+        "receipt": { "type": ["string", "null"] }, "acceptedAt": { "type": ["string", "null"] }, "coveredThrough": { "type": ["string", "null"] }, "coverageGap": { "type": "boolean" },
+        "reply": { "anyOf": [{ "type": "null" }, { "type": "object", "properties": { "value": { "type": "string", "enum": ["start", "pause", "cancel"] }, "receivedAt": { "type": "string" } }, "required": ["value", "receivedAt"], "additionalProperties": false }] }
+      }, "additionalProperties": false }
+    },
     {
       "name": "deliver",
       "description": "Send one notification to the bound owner. Returns the delivery outcome; never retried by Chrona.",
@@ -120,6 +134,10 @@
           "recipient": {
             "type": "string"
           },
+          "binding": { "type": "string" },
+          "followUpKey": { "type": "string" },
+          "followUpSession": { "type": "string" },
+          "followUpHours": { "type": "integer" },
           "approval": {
             "type": "string"
           },
@@ -130,7 +148,20 @@
       }
     },
     {
+      "name": "request-status",
+      "readOnly": true,
+      "description": "Read the bound owner's persisted QQ request by exact inbound requestId, or omit it to inspect the latest timestamped intake. Reports intake, Chat-owned execution, generated reply metadata, and QQ delivery evidence. Latest intake must be correlated with the user's issue. Platform acceptance does not establish that the user saw the message.",
+      "visibility": ["owner", "modules"],
+      "idempotent": true,
+      "parameters": {
+        "type": "object",
+        "properties": { "requestId": { "type": "string" } }
+      },
+      "output": { "type": "object" }
+    },
+    {
       "name": "reply",
+      "policy": "ask",
       "description": "A reply in the qq:dm conversation: a passive reply to the message it answers while that window lasts, otherwise through notify.send.",
       "visibility": [
         "modules"
@@ -177,134 +208,19 @@
           }
         }
       }
-    },
-    {
-      "name": "settings",
-      "description": "Read or update qq owned memory preferences. Omitted fields keep their values; provider null disables memory.",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "settings": {
-            "type": "string",
-            "description": "JSON partial preferences: provider (app slug or null), autoRecall and autoRetain (booleans)."
-          }
-        }
-      },
-      "output": {
-        "anyOf": [
-          {
-            "type": "object",
-            "required": [
-              "provider",
-              "autoRecall",
-              "autoRetain"
-            ],
-            "properties": {
-              "provider": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "autoRecall": {
-                "type": "boolean"
-              },
-              "autoRetain": {
-                "type": "boolean"
-              }
-            },
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "required": [
-              "ignored"
-            ],
-            "properties": {
-              "ignored": {
-                "const": "no caller"
-              }
-            },
-            "additionalProperties": false
-          }
-        ]
-      }
-    },
-    {
-      "name": "ui-settings",
-      "description": "Read or update QQ memory preferences through scalar settings controls. Empty provider disables memory; omitted fields are preserved.",
-      "visibility": [
-        "owner"
-      ],
-      "idempotent": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "provider": {
-            "type": "string",
-            "description": "Memory provider app slug, or empty to disable memory."
-          },
-          "auto-recall": {
-            "type": "boolean"
-          },
-          "auto-retain": {
-            "type": "boolean"
-          }
-        }
-      },
-      "output": {
-        "anyOf": [
-          {
-            "type": "object",
-            "properties": {
-              "provider": {
-                "type": "string"
-              },
-              "autoRecall": {
-                "type": "boolean"
-              },
-              "autoRetain": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "provider",
-              "autoRecall",
-              "autoRetain"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "ignored": {
-                "const": "no caller"
-              }
-            },
-            "required": [
-              "ignored"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      }
     }
   ],
   "effects": [
     "network"
   ],
   "data": {
-    "schema": 1
+    "schema": 2,
+    "migrate": "migrate-storage.ts"
   },
   "tests": [
     "test.ts",
     "format-test.ts",
     "regression-test.ts",
-    "approval-test.ts",
-    "chat-sync-test.ts"
+    "approval-test.ts"
   ]
 }

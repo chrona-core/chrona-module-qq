@@ -5,7 +5,8 @@ import { invalidQqMessage, validateQqFormat, qqButtons, sendQqC2c, type QqC2cMes
 
 // Built-in modules run standalone: these mirror Chrona's contract (REF_ALPHABET, the deliver event and its outcome).
 const REF_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
-export type DeliveryMessage = { idempotencyKey: string; title: string; body: string; link: string | null; recipient: string | null; format?: "text" | "markdown"; approval?: { id: string; scoped: boolean } };
+export type DeliveryMessage = { idempotencyKey: string; title: string; body: string; link: string | null; recipient: string | null; binding?: string; followUpKey?: string; followUpSession?: string; followUpHours?: number; format?: "text" | "markdown"; approval?: { id: string; scoped: boolean } };
+export class QqPassiveRejection extends Error {}
 export type DeliveryOutcome = { outcome: "accepted"; receiptRef: string | null } | { outcome: "rejected"; retryable: boolean; error: string } | { outcome: "uncertain"; error: string };
 
 export const DEDICATED_PLATFORM = "chrona_qq";
@@ -78,7 +79,8 @@ export type QqBotState = ReturnType<typeof createQqBotState>;
 export type QqReplyItem = { owner?: string; messageId: string; sessionId: string | null; text: string; workspace: string; inReplyTo: string | null;
   attachments: { name: string; ref: string | null; mime: string; size: number }[] };
 /** Sends the owner's message to Chrona (`chat.send`); returns at once. `reply` is an immediate answer (e.g. `/new`). */
-export type QqChatPort = { send(input: { workspaceId: string; key: "qq:dm"; channel: "chrona_qqbot"; text: string; externalId: string; quotedExternalId?: string; attachments?: QqC2cMessage["attachments"] }): Promise<{ reply?: string }> };
+export class QqForeignQuote extends Error {}
+export type QqChatPort = { send(input: { workspaceId: string; key: "qq:dm"; channel: "chrona_qqbot"; text: string; externalId: string; receivedAt?: string; quotedExternalId?: string; attachments?: QqC2cMessage["attachments"] }): Promise<{ reply?: string }> };
 const HELP_WORDS = new Set(["help", "帮助", "?", "？", "用法", "菜单"]);
 const UNBOUND = "【Chrona】这是 Chrona 的私人管家机器人，尚未绑定主人。主人请在 Chrona 管理端取得一次性绑定码后发送：绑定 <绑定码>。未绑定前不处理任何其他内容。";
 const NOT_OWNER = "【Chrona】这是私人机器人，你没有使用权限。本条未做任何处理。";
@@ -134,34 +136,32 @@ export function createQqBotHandler({ state, chat, reply, enqueueFinal, resolveAp
   const passive = createQqPassiveReplies(reply, () => now().getTime());
   // An interrupted send may already have reached QQ. Only local quota/window exhaustion falls back to the outbox.
   const passiveSend = (message: QqC2cMessage, text: string, item?: QqReplyItem) => passive(message, text, item).catch(() => { log("qq.reply_failed"); return true; });
-  async function recordUnseenMessage(message: QqC2cMessage) {
+  async function handle(message: QqC2cMessage) {
+    if (!OPENID.test(message.openid)) return;
     seen ??= new Map((await state.loadSeen()).map(row => [row.id, row.at]));
-    if (seen.has(message.id)) return null;
+    if (seen.has(message.id)) return;
     const at = now().getTime();
+    if (!await handleUnseen(message, at)) return;
     seen.set(message.id, at);
     for (const [id, time] of seen) if (seen.size > 2000 || at - time > 7 * 86400_000) seen.delete(id);
     await state.saveSeen([...seen].map(([id, at]) => ({ id, at })));
-    return at;
   }
-  async function handle(message: QqC2cMessage) {
-    if (!OPENID.test(message.openid)) return;
-    const at = await recordUnseenMessage(message);
-    if (at === null) return;
+  async function handleUnseen(message: QqC2cMessage, at: number) {
     const send = (text: string) => passiveSend(message, text);
     const text = message.content.trim();
     const bind = /^(?:绑定|bind)\s+([A-Za-z0-9]{4,16})$/i.exec(text);
     if (bind?.[1]) {
       const result = await state.redeem(message.openid, bind[1], now());
-      if (!result.ok) { await send(`【Chrona】绑定未完成：${BIND_FAIL[result.reason]}`); return; }
+      if (!result.ok) { await send(`【Chrona】绑定未完成：${BIND_FAIL[result.reason]}`); return true; }
       await onBound(result.binding);
-      await send("【Chrona】绑定成功。可直接发需求。"); return;
+      await send("【Chrona】绑定成功。可直接发需求。"); return true;
     }
     const binding = await state.binding();
     if (binding?.openid !== message.openid) {
-      await replyToStranger(message.openid, text, at, binding, send); return;
+      await replyToStranger(message.openid, text, at, binding, send); return true;
     }
-    if (!text && !message.attachments?.length) return;
-    if (!await handleApprovalText(text, binding, send)) await handleOwnerMessage(message, binding, send);
+    if (!text && !message.attachments?.length || await handleApprovalText(text, binding, send)) return true;
+    return handleOwnerMessage(message, binding, send);
   }
   async function replyToStranger(openid: string, text: string, at: number, binding: QqBinding | null, send: (text: string) => Promise<boolean>) {
     const last = strangerReplies.get(openid);
@@ -184,21 +184,29 @@ export function createQqBotHandler({ state, chat, reply, enqueueFinal, resolveAp
     // so a quick question is answered in one message (QQ passive replies stay valid for an hour).
     const entry = { message, binding, answered: false, timer: timers.setTimeout(() => { if (!entry.answered) void send(SLOW_ACK); }, SLOW_ACK_MS) };
     asked.set(message.id, entry);
-    let result: { reply?: string };
-    try { result = await chat.send({ workspaceId: binding.workspaceId, channel: DEDICATED_CHANNEL, key: "qq:dm", text: message.content, externalId: message.id, ...(message.quotedId ? { quotedExternalId: message.quotedId } : {}), ...(message.attachments?.length ? { attachments: message.attachments } : {}) }); }
-    catch (error) { log("qq.chat_failed", { error: String(error).slice(0, 500) }); result = { reply: "【Chrona】处理未完成，请稍后重试或在网页查看。" }; }
+    let result: { reply?: string }, accepted = false;
+    try { result = await chat.send({ workspaceId: binding.workspaceId, channel: DEDICATED_CHANNEL, key: "qq:dm", text: message.content, externalId: message.id, ...(message.receivedAt ? { receivedAt: message.receivedAt } : {}), ...(message.quotedId ? { quotedExternalId: message.quotedId } : {}), ...(message.attachments?.length ? { attachments: message.attachments } : {}) }); accepted = true; }
+    catch (error) {
+      const foreignQuote = error instanceof QqForeignQuote;
+      log(foreignQuote ? "qq.foreign_quote" : "qq.chat_failed", { error: String(error).slice(0, 500) });
+      result = { reply: foreignQuote ? "【Chrona】引用消息不属于当前会话。" : "【Chrona】处理未完成，请稍后重试或在网页查看。" };
+    }
     if (result.reply) { entry.answered = true; timers.clearTimeout(entry.timer); await send(result.reply); }
+    return accepted;
   }
   /**
    * A reply Chrona pushed. It answers its own message passively while that window lasts; otherwise (window used up,
    * unknown message after a restart, or a background result) it goes out through notify.send to the bound owner.
    */
-  async function deliverReply(item: QqReplyItem): Promise<"passive" | "outbox" | "unbound"> {
+  async function deliverReply(item: QqReplyItem): Promise<"passive" | "outbox" | "unbound" | "rejected" | "unknown"> {
     const binding = await state.binding();
     if (!binding || (item.owner !== undefined && item.owner !== binding.openid) || item.workspace !== binding.workspaceId) return "unbound";
     const entry = item.inReplyTo ? asked.get(item.inReplyTo) : undefined;
     if (entry) { entry.answered = true; timers.clearTimeout(entry.timer); }
-    if (entry && entry.binding.openid === binding.openid && await passiveSend(entry.message, item.text, item)) return "passive";
+    if (entry && entry.binding.openid === binding.openid) {
+      try { if (await passive(entry.message, item.text, item)) return "passive"; }
+      catch (error) { log("qq.reply_failed"); return error instanceof QqPassiveRejection ? "rejected" : "unknown"; }
+    }
     await enqueueFinal(binding, `${item.inReplyTo ?? "push"}:${item.messageId}`, item.text, item.sessionId);
     return "outbox";
   }

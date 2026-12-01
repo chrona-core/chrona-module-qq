@@ -3,5 +3,9 @@
   "private": true,
   "dependencies": {
     "zod": "4.4.3"
+  },
+  "scripts": {
+    "configure": "bun configuration.ts",
+    "bind-code": "bun bind-code.ts"
   }
 }

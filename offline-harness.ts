@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Offline author test: drives the untyped fake kernel and fetch stubs. */
 // Offline integration entry used only by regression-test.ts. Never the production entry.
-import { appendFile } from "node:fs/promises";
+import { appendFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { paths } from "chrona";
 let receipt = 0;
@@ -15,4 +15,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   throw new Error("Offline test forbids all other requests");
 }) as typeof fetch;
 globalThis.WebSocket = class { readyState = 0; send() {} close() {} addEventListener() {} } as any;
+const secretFile = join(paths.data, "offline-secret");
+await writeFile(secretFile, "fake-test-secret", { mode: 0o600 });
+await writeFile(join(paths.data, "qq-host.json"), JSON.stringify({ appId: "123456", secretFile }), { mode: 0o600 });
 await import("./index");
