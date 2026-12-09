@@ -1,7 +1,7 @@
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { invalidQqMessage, validateQqFormat, qqButtons, sendQqC2c, type QqC2cMessage, type QqKeyboard, type QqLog, type QqSendOutcome, type QqTokenSource } from "./official";
+import { invalidQqMessage, splitQqContent, validateQqFormat, qqButtons, sendQqC2c, type QqC2cMessage, type QqKeyboard, type QqLog, type QqSendOutcome, type QqTokenSource } from "./official";
 
 // Built-in modules run standalone: these mirror Chrona's contract (REF_ALPHABET, the deliver event and its outcome).
 const REF_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -76,8 +76,11 @@ export function createQqBotState(dir: string, appId: string) {
 }
 export type QqBotState = ReturnType<typeof createQqBotState>;
 /** One reply Chrona pushed (`qq.reply`): `inReplyTo` is the QQ message id it answers, when known. */
-export type QqReplyItem = { owner?: string; messageId: string; sessionId: string | null; text: string; workspace: string; inReplyTo: string | null;
+export type QqReplyItem = { format?: "text" | "markdown"; owner?: string; messageId: string; sessionId: string | null; text: string; workspace: string; inReplyTo: string | null;
   attachments: { name: string; ref: string | null; mime: string; size: number }[] };
+export const isReplyImage = (file: QqReplyItem["attachments"][number]) => Boolean(file.ref &&
+  ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.mime) && file.size <= 5 * 1024 * 1024);
+
 /** Sends the owner's message to Chrona (`chat.send`); returns at once. `reply` is an immediate answer (e.g. `/new`). */
 export class QqForeignQuote extends Error {}
 export type QqChatPort = { send(input: { workspaceId: string; key: "qq:dm"; channel: "chrona_qqbot"; text: string; externalId: string; receivedAt?: string; quotedExternalId?: string; attachments?: QqC2cMessage["attachments"] }): Promise<{ reply?: string }> };
@@ -105,7 +108,7 @@ export function approvalButtons(id: string) {
 const approvalHint = (id: string) => `回复「批准 ${id.slice(0, 8)}」或「拒绝 ${id.slice(0, 8)}」。`;
 
 /** Reservations count even failed/uncertain sends; sequence numbers must never be reused. */
-export function createQqPassiveReplies(reply: (openid: string, id: string, text: string, sequence: number, item?: QqReplyItem) => Promise<unknown>, now = Date.now) {
+export function createQqPassiveReplies(reply: (openid: string, id: string, text: string, sequence: number, item?: QqReplyItem, format?: QqReplyItem["format"]) => Promise<unknown>, now = Date.now) {
   const windows = new Map<string, { until: number; count: number }>();
   return async (message: QqC2cMessage, text: string, item?: QqReplyItem): Promise<boolean> => {
     const at = now(), key = `${message.openid}:${message.id}`;
@@ -113,8 +116,19 @@ export function createQqPassiveReplies(reply: (openid: string, id: string, text:
     const window = windows.get(key) ?? { until: (Number.isFinite(timestamp) ? timestamp : at) + 3600_000, count: 0 };
     windows.set(key, window);
     for (const [id, value] of windows) if (value.until < at && id !== key) windows.delete(id);
-    if (at >= window.until || window.count >= 4) return false;
-    await reply(message.openid, message.id, text, ++window.count, item);
+    const parts = splitQqContent(text);
+    const imageSlot = item?.format === "markdown" && item.attachments.some(isReplyImage) ? 1 : 0;
+    const slots = parts.length + imageSlot;
+    if (at >= window.until || window.count + slots > 4) return false;
+    const first = window.count + 1;
+    window.count += slots;
+    for (const [index, part] of parts.entries()) {
+      try { await reply(message.openid, message.id, part, first + index + (index === 0 ? 0 : imageSlot), index === 0 ? item : undefined, item?.format); }
+      catch (error) {
+        if (index > 0) throw new Error("QQ reply was partly delivered", { cause: error });
+        throw error;
+      }
+    }
     return true;
   };
 }
@@ -124,8 +138,8 @@ export function createQqBotHandler({ state, chat, reply, enqueueFinal, resolveAp
   state: QqBotState; chat: QqChatPort;
   /** Owner-only; returns the line to send back. */
   resolveApproval?: (binding: QqBinding, decision: ApprovalDecision) => Promise<string>;
-  reply: (openid: string, messageId: string, text: string, sequence: number, item?: QqReplyItem) => Promise<unknown>;
-  enqueueFinal: (binding: QqBinding, messageId: string, text: string, sessionId?: string | null) => Promise<void>;
+  reply: (openid: string, messageId: string, text: string, sequence: number, item?: QqReplyItem, format?: QqReplyItem["format"]) => Promise<unknown>;
+  enqueueFinal: (binding: QqBinding, messageId: string, text: string, sessionId?: string | null, format?: QqReplyItem["format"]) => Promise<void>;
   onBound?: (binding: QqBinding) => Promise<void>; log?: QqLog; now?: () => Date;
   timers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
 }) {
@@ -207,11 +221,14 @@ export function createQqBotHandler({ state, chat, reply, enqueueFinal, resolveAp
       try { if (await passive(entry.message, item.text, item)) return "passive"; }
       catch (error) { log("qq.reply_failed"); return error instanceof QqPassiveRejection ? "rejected" : "unknown"; }
     }
-    await enqueueFinal(binding, `${item.inReplyTo ?? "push"}:${item.messageId}`, item.text, item.sessionId);
+    await enqueueFinal(binding, `${item.inReplyTo ?? "push"}:${item.messageId}`, item.text, item.sessionId, item.format);
     return "outbox";
   }
   return { onMessage(message: QqC2cMessage) { queue = queue.then(() => handle(message)).catch(() => log("qq.handler_failed")); return queue; },
-    deliverReply: (item: QqReplyItem) => { const next = queue.then(() => deliverReply(item)); queue = next.then(() => {}, () => {}); return next; }, drain: () => queue };
+    deliverReply: (item: QqReplyItem) => { const next = queue.then(() => deliverReply(item)); queue = next.then(() => {}, () => {}); return next; },
+    drain: () => queue,
+    stop() { for (const entry of asked.values()) timers.clearTimeout(entry.timer); asked.clear(); },
+  };
 }
 
 // Titles are plain metadata, not caller-authored Markdown. Keep them on one line.
@@ -246,19 +263,27 @@ export function createChronaQqDelivery({ tokens, allowedRecipients, publicUrl, f
     try { link = markdown ? markdownAppLink(message.link, publicUrl) : message.link?.startsWith("/") && publicUrl ? `${publicUrl.replace(/\/$/, "")}${message.link}` : message.link; }
     catch { return invalidQqMessage("unsafe or unresolved application link"); }
     const text = [markdown ? escapeQqTitle(message.title) : message.title, message.body, link].filter(Boolean).join("\n\n");
-    const content = message.approval ? `${text}\n\n${approvalHint(message.approval.id)}` : text;
-    if (markdown && content.length > 2000) return invalidQqMessage("markdown exceeds 2000 UTF-16 code units");
+    const hint = message.approval ? `\n\n${approvalHint(message.approval.id)}` : "";
+    const parts = splitQqContent(text, 2000 - hint.length);
     const allowed = allowedRecipients();
     const recipient = message.recipient ?? (allowed.size === 1 ? [...allowed][0]! : "");
     const openid = recipient.startsWith(`${DEDICATED_PLATFORM}:`) ? recipient.slice(DEDICATED_PLATFORM.length + 1) : "";
     if (!OPENID.test(openid) || !allowedRecipients().has(recipient)) return { outcome: "rejected", retryable: false, error: "Recipient is not authorized" };
     const at = now(), window = (sent.get(recipient) ?? []).filter(t => at - t < 60_000);
-    if (window.length >= perMinute) return { outcome: "rejected", retryable: true, error: "Local QQ rate limit" };
-    sent.set(recipient, [...window, at]);
-    const result = message.format === "markdown"
-      ? await send({ tokens, fetch, openid, content, format: message.format, ...(message.approval ? { keyboard: approvalButtons(message.approval.id) } : {}) })
-      : await sendWithButtons(content => send({ tokens, fetch, openid, content, format: message.format }), text, message.approval,
-        (content, keyboard) => send({ tokens, fetch, openid, content, keyboard, format: message.format }));
-    return result.outcome === "accepted" ? { outcome: "accepted", receiptRef: `${DEDICATED_PLATFORM}:${result.messageId}` } : result;
+    if (parts.length > perMinute) return invalidQqMessage("message requires too many QQ sends");
+    if (window.length + parts.length > perMinute) return { outcome: "rejected", retryable: true, error: "Local QQ rate limit" };
+    sent.set(recipient, [...window, ...parts.map(() => at)]);
+    let receipt: string | undefined;
+    for (const [index, part] of parts.entries()) {
+      const approval = index === parts.length - 1 ? message.approval : undefined;
+      const result = message.format === "markdown"
+        ? await send({ tokens, fetch, openid, content: `${part}${approval ? hint : ""}`, format: message.format,
+          ...(approval ? { keyboard: approvalButtons(approval.id) } : {}) })
+        : await sendWithButtons(content => send({ tokens, fetch, openid, content, format: message.format }), part, approval,
+          (content, keyboard) => send({ tokens, fetch, openid, content, keyboard, format: message.format }));
+      if (result.outcome !== "accepted") return receipt ? { outcome: "uncertain", error: "QQ message was partly delivered" } : result;
+      receipt ??= `${DEDICATED_PLATFORM}:${result.messageId}`;
+    }
+    return { outcome: "accepted", receiptRef: receipt! };
   } };
 }

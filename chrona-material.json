@@ -1,7 +1,6 @@
 {
   "schema": 1,
   "source": [
-    "agent-conversations.ts",
     "approval-test.ts",
     "bind-code.ts",
     "bot.ts",
@@ -9,8 +8,6 @@
     "bun.lock",
     "chat-conversations.ts",
     "configuration.ts",
-    "conversations.ts",
-    "delivery.ts",
     "DEVELOPMENT.md",
     "format-test.ts",
     "index.ts",

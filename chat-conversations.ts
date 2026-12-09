@@ -277,3 +277,4 @@ export function createChatConversations({ dataDir, call, binding, authorizeFollo
     },
   };
 }
+export type ChatConversations = ReturnType<typeof createChatConversations>;

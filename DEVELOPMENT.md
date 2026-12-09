@@ -2,7 +2,7 @@
 
 本仓库维护应用源码及应用私有测试。Chrona 主仓只提供通用 kernel、宿主、CLI、SDK 与合同；不再保存应用源码、应用共享业务包或固定应用副本。应用间组合测试放在拥有者的 `integration/`，使用同级 `chrona-module-*` checkout；通用 kernel/宿主测试依赖使用同级 `Chrona/` checkout。这些路径用于开发组合，不是自动安装或运行应用的入口。
 
-`agent-conversations.ts`、`delivery.ts` 及会话/交付测试属于本应用私有源码，可按本应用需求修改；`applicationCall` 与 `readItems` 由宿主 `chrona` SDK 提供。
+`chat-conversations.ts` 及会话路由测试属于本应用私有源码，可按本应用需求修改；`applicationCall` 与 `readItems` 由宿主 `chrona` SDK 提供。
 
 `configuration.ts` 是外部配置入口：`bun configuration.ts /absolute/qq-data-directory < configuration.json`。输入包含数字字符串 `appId`、绝对 `secretFile`，可选 `publicUrl`；它仅写应用私有 `qq-host.json`。运行时直接读取本应用配置并保留 secretFile 的私有普通文件/属主/非空校验及 token 刷新时读取，不依赖主仓 QQ 环境接线或 QQ 专属凭据适配器。
 

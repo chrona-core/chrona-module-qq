@@ -1,7 +1,8 @@
+import { splitQqContent } from "./official";
 import { createHash } from "node:crypto";
-import type { ApprovalDecision, QqBinding, QqChatPort, QqReplyItem } from "./bot";
+import { isReplyImage, type ApprovalDecision, type QqBinding, type QqChatPort, type QqReplyItem } from "./bot";
 import type { QqAttachment } from "./official";
-import type { QqConversations } from "./conversations";
+import type { ChatConversations } from "./chat-conversations";
 
 /** Everything the QQ module asks of Chrona, as routed calls (`chrona.call`): `chat.*`, `approvals.*`, `notify.send`. */
 export type Call = (target: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -13,7 +14,6 @@ export function qqReplyText(message: { text: string; attachments: Attachment[] }
   const link = publicUrl && sessionId ? `${publicUrl.replace(/\/$/, "")}/chat?conversation=${encodeURIComponent(sessionId)}` : null;
   return [message.text, ...message.attachments.map(file => link && file.ref ? `${file.name}：${link}` : `${file.name}（请在 Chrona 网页查看附件）`)].join("\n\n");
 }
-const isReplyImage = (file: Attachment | undefined) => Boolean(file?.ref && ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.mime) && file.size <= 5 * 1024 * 1024);
 
 export function approvalBinding(binding: QqBinding) {
   return createHash('sha256').update(JSON.stringify([binding.appId, binding.workspaceId, binding.openid, binding.boundAt])).digest('hex');
@@ -22,7 +22,7 @@ export function approvalBinding(binding: QqBinding) {
 /** `call` is sync (resolves to the tool's result); `notify` is an async call to notify.send. */
 /** What the QQ module asks notify.send for: a final reply to the bound owner. */
 export type FinalNotice = { key: string; level: "now"; title: string; body: string; recipient: string; responds: true; session?: string };
-export function createRelay({ call, notify, publicUrl, download, conversations }: { conversations?: Pick<QqConversations, "send" | "newSession" | "externalId"> & { record: (text: string, externalId: string, owner: QqBinding) => Promise<{ ok: boolean }>; attach: (file: Awaited<ReturnType<Download>>) => Promise<unknown>; file?: QqConversations['file'] }; call: Call; notify: (args: FinalNotice) => Promise<unknown>; publicUrl: string | null; download: Download }) {
+export function createRelay({ call, notify, publicUrl, download, conversations }: { conversations?: Pick<ChatConversations, "send" | "newSession" | "externalId" | "record"> & { attach: (file: Awaited<ReturnType<Download>>) => Promise<unknown>; file?: (messageId: string, ref: string) => Promise<{ base64: string; mime: string }> }; call: Call; notify: (args: FinalNotice) => Promise<unknown>; publicUrl: string | null; download: Download }) {
   function app() { if (!conversations) throw new Error("QQ conversation application is unavailable"); return conversations; }
   const send: QqChatPort["send"] = async input => {
     // `/new` clears the current private-message route.
@@ -62,7 +62,10 @@ export function createRelay({ call, notify, publicUrl, download, conversations }
     },
     setExternalId: (messageId: string, externalId: string) => app().externalId(messageId, externalId),
     /** The normal budget may fold this into a digest; never bypass quiet hours/caps. Pinned to its sender. */
-    enqueueFinal: (key: string, text: string, recipient: string, sessionId?: string | null) => notify({ key: `response:qq-final:${key}`, level: "now", title: "Chrona", body: text.slice(0, 4000), recipient, responds: true, ...(sessionId ? { session: sessionId } : {}) }),
+    async enqueueFinal(key: string, text: string, recipient: string, sessionId?: string | null, format?: QqReplyItem["format"]) {
+      for (const [index, body] of splitQqContent(text, 4000).entries()) await notify({ key: `response:qq-final:${key}${index ? `:${index + 1}` : ""}`,
+        level: "now", title: "Chrona", body, recipient, responds: true, ...(format ? { format } : {}), ...(sessionId ? { session: sessionId } : {}) });
+    },
     /** A notification QQ accepted joins the QQ conversation, so quoting it works. */
     recordDelivered: (text: string, externalId: string, owner: QqBinding) => app().record(text.slice(0, 8000), externalId, owner),
   };

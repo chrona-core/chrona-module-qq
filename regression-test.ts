@@ -1,19 +1,14 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Offline author test: drives the untyped fake kernel and fetch stubs. */
 import { strict as assert } from "node:assert";
-import { Database } from "bun:sqlite";
-import { mkdir, mkdtemp, readFile, rename, rm, rmdir, symlink, unlink, writeFile, truncate } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { startModule, paths } from "chrona/testing";
+import { startModule } from "chrona/testing";
 import { createQqBotState, createQqBotHandler, createQqPassiveReplies, parseApprovalDecision } from "./bot";
 import { createRelay } from "./relay";
-import { createQqConversations } from "./conversations";
+import { createChatConversations } from "./chat-conversations";
 import { parseC2cEvent, downloadQqAttachment } from "./official";
 
-// Read existing conversations before running synthetic binding and delivery scenarios in their own directories.
-await createQqConversations({ dataDir: paths.data, contentDir: paths.content,
-  call: async () => { throw new Error("Continuity read must not call the kernel"); }, binding: async () => null, deliver: async () => {},
-}).app.list();
 const fixture = await mkdtemp(join(tmpdir(), "qq-regression-"));
 const originalData = process.env.CHRONA_DATA, originalContent = process.env.CHRONA_CONTENT;
 const data = join(fixture, "data"), content = join(fixture, "content");
@@ -50,60 +45,35 @@ const passive = createQqPassiveReplies(async () => { reservations++; throw new E
 for (let i = 0; i < 4; i++) await assert.rejects(passive(incoming, "reply"));
 assert.equal(await passive(incoming, "reply"), false); assert.equal(reservations, 4);
 
+const markdownSequences: [number, string | undefined][] = [];
+const markdownReply = createQqPassiveReplies(async (_openid, _id, _text, seq, _item, format) => {
+  markdownSequences.push([seq, format]);
+}, () => now.getTime());
+const markdown = { format: "markdown" as const, messageId: "out", sessionId: null, workspace: binding.workspaceId,
+  text: "x".repeat(2001), inReplyTo: incoming.id, attachments: [{ name: "image.png", ref: "file", mime: "image/png", size: 1 }] };
+assert.equal(await markdownReply(incoming, markdown.text, markdown), true);
+assert.equal(await markdownReply(incoming, "last"), true);
+assert.equal(await markdownReply(incoming, "over quota"), false);
+assert.deepEqual(markdownSequences, [[1, "markdown"], [3, "markdown"], [4, undefined]]);
+
 const calls: any[] = [], notices: any[] = [];
 const routedCall = async (target: string, args: Record<string, unknown>) => {
   calls.push({ target, args });
-  if (target === "agent.read") return { run: { runId: "qq-run", contextId: "qq-context", status: "running", active: true }, items: [], nextCursor: null, ended: false, transcript: [], interactions: [] };
-  if (target === "agent.run") return { contextId: "qq-context", runId: "qq-run", status: "queued", active: true };
-  if (target === "modules.tools" || target === "modules.list") return { items: [], nextCursor: null };
+  if (target === "chat.channel-open") return { json: JSON.stringify({ id: "chat-session-1" }) };
+  if (target === "chat.channel-send") return { json: JSON.stringify({ accepted: true }) };
+  if (target === "chat.channel-status") return { json: JSON.stringify({ found: true, commandState: "succeeded", replyGenerated: false, reply: null }) };
   if (target === "notify.approval-decision") return { status: "resolved", title: "approval" };
   return {};
 };
-const conversations = createQqConversations({
-  dataDir: data, contentDir: content, call: routedCall, binding: async () => binding, deliver: async () => {},
+const conversations = createChatConversations({
+  dataDir: data, call: routedCall as any, binding: async () => binding, deliver: async () => "passive",
 });
 const relay = createRelay({ conversations, publicUrl: null, download: async a => ({ name: a.name, mime: "image/png", bytes: new Uint8Array([1]) }), notify: async args => { notices.push(args); }, call: routedCall });
 const parsed = parseC2cEvent({ id: "picture", author: { user_openid: "owner" }, content: "", timestamp: now.toISOString(), attachments: [{ url: "https://gchat.qpic.cn/image", filename: "image.png", content_type: "image/png" }] })!;
 assert.equal(parsed.attachments?.length, 1);
 await relay.send({ workspaceId: binding.workspaceId, key: "qq:dm", channel: "chrona_qqbot", text: "", externalId: parsed.id, attachments: parsed.attachments });
-assert.deepEqual(calls.map(c => c.target), ["modules.list", "modules.tools", "agent.run"]);
-assert.match(calls.find(c => c.target === "agent.run").args.prompt, /qq\/attachments\//);
-const session = (await conversations.app.list())[0]!;
-const message = (await conversations.app.messages(session.id))[0]!;
-assert.equal(message.attachments.length, 1);
-const attachment = message.attachments[0] as { ref: string };
-const callsBeforeFile = calls.length;
-assert.deepEqual(await conversations.file(message.id, attachment.ref), { base64: "AQ==", mime: "image/png" });
-assert.equal(calls.length, callsBeforeFile); // Local owned read, never a kernel content call.
-await assert.rejects(conversations.file("foreign-message", attachment.ref), /does not belong/);
-await assert.rejects(conversations.file(message.id, "web/attachments/private"), /does not belong/);
-const attachmentPath = join(content, attachment.ref.slice(3));
-await rename(attachmentPath, `${attachmentPath}.saved`);
-await symlink(`${attachmentPath}.saved`, attachmentPath);
-await assert.rejects(conversations.file(message.id, attachment.ref));
-await unlink(attachmentPath);
-await mkdir(attachmentPath);
-await assert.rejects(conversations.file(message.id, attachment.ref), /Invalid QQ attachment file/);
-await rmdir(attachmentPath);
-await writeFile(attachmentPath, ""); await truncate(attachmentPath, 20 * 1024 * 1024 + 1);
-await assert.rejects(conversations.file(message.id, attachment.ref), /Invalid QQ attachment file/);
-await unlink(attachmentPath); await rename(`${attachmentPath}.saved`, attachmentPath);
-const journal = new Database(join(data, "conversations/sessions.sqlite"));
-try {
-  const original = journal.query<{ data: string }, [string]>("SELECT data FROM conversations WHERE id=?").get(session.id)!.data;
-  for (const ref of ["qq/attachments/../../private", "other/attachments/private", "qq/attachments/invalid"]) {
-    const altered = JSON.parse(original);
-    altered.messages[0].attachments = [{ ref }];
-    journal.query("UPDATE conversations SET data=? WHERE id=?").run(JSON.stringify(altered), session.id);
-    await assert.rejects(conversations.file(message.id, ref), /Invalid QQ attachment reference/);
-  }
-  journal.query("UPDATE conversations SET data=? WHERE id=?").run(original, session.id);
-} finally { journal.close(); }
-await rename(join(content, "attachments"), join(content, "saved-attachments"));
-await symlink(join(content, "saved-attachments"), join(content, "attachments"));
-await assert.rejects(conversations.file(message.id, attachment.ref), /Invalid QQ attachment directory/);
-await unlink(join(content, "attachments"));
-await rename(join(content, "saved-attachments"), join(content, "attachments"));
+assert.deepEqual(calls.map(c => c.target), ["chat.channel-open", "chat.channel-send"]);
+assert.deepEqual(calls[1].args.images, [{ name: "image.png", mime: "image/png", base64: "AQ==" }]);
 await relay.resolveApproval(binding, { ref: "abcdef12", decision: "approve" });
 assert.equal(calls.at(-1)?.target, "notify.approval-decision");
 assert.equal(calls.at(-1)?.args.approval, "abcdef12");
@@ -115,7 +85,7 @@ await assert.rejects(downloadQqAttachment({ url: "https://evil.invalid/image", n
 
 // The real entry's deliver handler -> bot -> official transport, with all network stubbed in the child.
 await mkdir(data, { recursive: true });
-const mod = await startModule("offline-harness.ts");
+const mod = await startModule("offline-harness.ts", { stubs: { "secrets.get": () => ({ value: { clientSecret: "fake-next-secret" } }) } });
 try {
   for (let i = 0; i < 200 && !mod.calls.some((c: { params: { target?: unknown } }) => targetName(c.params.target) === "notify.channel"); i++) await new Promise(r => setTimeout(r, 10));
   const deliver = async (key: string, extra: Record<string, unknown> = {}) => mod.send({ trigger: { kind: "tool", id: "deliver", firedAt: now.toISOString(), args: { key, title: "Title", body: "**markdown**", recipient: `chrona_qq:${binding.openid}`, ...extra }, caller: { kind: "module", module: "notify", moduleId: "notify", hash: "h" } }, now: now.toISOString(), params: {} });
@@ -133,6 +103,24 @@ try {
     { owner: binding.openid, workspace: binding.workspaceId, text: "Title\n\n**markdown**" },
   ]);
   assert.equal(mod.calls.filter((c: { params: { target?: unknown } }) => String(targetName(c.params.target)).startsWith("chat.")).length, 0);
+  const setting = async (args: Record<string, unknown>) => {
+    const reply = await mod.send({ trigger: { kind: "tool", id: "settings", firedAt: now.toISOString(), args, caller: { kind: "owner", via: null } }, now: now.toISOString(), params: {} });
+    assert.equal(reply.error, undefined);
+    return reply.result!.result;
+  };
+  const legacy = await setting({ action: "read" });
+  assert.deepEqual(legacy.values, { enabled: true, appId: "123456", publicUrl: "", role: "" });
+  const next = { enabled: true, appId: "654321", publicUrl: "https://chrona.example", role: "" };
+  assert.equal((await setting({ action: "validate", input: { action: "write", values: next } })).ok, true);
+  const switched = await setting({ action: "write", values: next });
+  assert.deepEqual(switched.values, next);
+  assert.match(switched.banners[1].text, /not bound/);
+  assert.equal(JSON.stringify(switched).includes("fake-next-secret"), false);
+  assert.deepEqual((await setting({ action: "write", values: { ...next, enabled: false } })).values, { ...next, enabled: false });
+  assert.equal((await deliver("disabled")).result?.result.retryable, false);
+  const registration = mod.calls.filter((call: { params: { target: unknown } }) => targetName(call.params.target) === "notify.channel");
+  assert.equal(registration.at(-1)?.params.args.ready, false);
+
 } finally { await mod.stop(); }
 console.log("binding, authorization, replay, approval, images, relay and entry integration passed");
 

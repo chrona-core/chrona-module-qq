@@ -25,14 +25,19 @@ assert.deepEqual(payloads.at(-1), { content: base.content, msg_type: 7, media: {
 await send({ keyboard }); assert.equal(payloads.at(-1).msg_type, 2); assert.deepEqual(payloads.at(-1).keyboard, keyboard);
 await send({ keyboard, mediaFileInfo: "legacy" }); assert.equal(payloads.at(-1).msg_type, 2); assert.equal(payloads.at(-1).media, undefined);
 await send({ format: "text", keyboard, mediaFileInfo: "legacy" }); assert.equal(payloads.at(-1).msg_type, 2);
-for (const extra of [{ format: "html" }, { format: null }, { format: 2 }, { format: "markdown", mediaFileInfo: "image" }, { format: "markdown", mediaFileInfo: "image", keyboard }, { format: "markdown", content: "x".repeat(2001) }, { keyboard, content: "x".repeat(2001) }]) {
+for (const extra of [{ format: "html" }, { format: null }, { format: 2 }, { format: "markdown", content: "x".repeat(2001) }, { keyboard, content: "x".repeat(2001) }]) {
   const before = payloads.length, tokensBefore = gets;
   const result = await send(extra);
   assert.equal(result.outcome, "rejected"); assert.equal((result as any).retryable, false); assert.match((result as any).error, /^invalid:/);
   assert.equal(payloads.length, before); assert.equal(gets, tokensBefore);
 }
+assert.equal((await send({ format: "markdown", mediaFileInfo: "image", keyboard, replyTo: "incoming", msgSeq: 2 })).outcome, "accepted");
+assert.deepEqual(payloads.slice(-2).map(part => [part.msg_type, part.msg_seq]), [[7, 2], [2, 3]]);
+assert.deepEqual(payloads.at(-1).keyboard, keyboard);
+replies = [Response.json({ id: "image" }), Response.json({}, { status: 400 })];
+assert.equal((await send({ format: "markdown", mediaFileInfo: "image" })).outcome, "uncertain");
 await send({ format: "markdown", content: "x".repeat(2000) }); assert.equal(payloads.at(-1).markdown.content.length, 2000);
-await send({ content: "x".repeat(2001) }); assert.equal(payloads.at(-1).content.length, 2000);
+assert.equal((await send({ content: "x".repeat(2001) })).outcome, "rejected");
 for (const [response, outcome, retryable] of [
   [Response.json({ code: 123 }, { status: 400 }), "rejected", false],
   [Response.json({ code: 40034100 }, { status: 400 }), "rejected", true],
@@ -70,7 +75,13 @@ for (const link of ["javascript:alert(1)", "//evil.example/path", "https://user:
   assert.equal(result.outcome, "rejected"); assert.match((result as any).error, /^invalid:/); assert.equal(payloads.length, before);
 }
 assert.throws(() => markdownAppLink("/path", "javascript:evil"));
-for (const extra of [{ body: "x".repeat(2000) }, { link: "https://chrona.example/" + "a".repeat(2100) }, { format: "unknown" as any }]) {
+const longBody = "x".repeat(1999) + "😀" + "y".repeat(3000);
+before = payloads.length;
+assert.equal((await delivery.send({ ...message, title: "", link: null, body: longBody })).outcome, "accepted");
+const longParts = payloads.slice(before).map(payload => payload.markdown.content as string);
+assert.equal(longParts.join(""), longBody);
+assert.ok(longParts.every(part => part.length <= 2000 && !/[\uD800-\uDBFF]$/.test(part)));
+for (const extra of [{ format: "unknown" as any }]) {
   before = payloads.length; assert.equal((await delivery.send({ ...message, ...extra })).outcome, "rejected"); assert.equal(payloads.length, before);
 }
 // QQ format/URL policy rejection is real: neither explicit Markdown nor explicit Markdown+buttons is downgraded.

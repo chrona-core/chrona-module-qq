@@ -5,7 +5,6 @@
   "content": true,
   "keepAlive": true,
   "activated": true,
-  "scopes": [],
   "uses": [
     "chat.channel-open",
     "chat.channel-send",
@@ -15,9 +14,36 @@
     "notify.follow-up-access",
     "mind.follow-up-authorized",
     "notify.channel",
-    "notify.send"
+    "notify.send",
+    "secrets.get"
   ],
+  "secrets": [{ "name": "qq_bot", "label": "QQ bot", "fields": [{ "name": "clientSecret", "label": "AppSecret" }] }],
+  "beforeAgentStart": {"tool": "before-agent-start", "scope": "channel"},
   "tools": [
+    {"name": "before-agent-start", "description": "Provide per-turn context for an authorized run.", "visibility": ["kernel"], "readOnly": true, "retainInput": false,
+      "parameters": {"type": "object", "properties": {"conversationId": {"type": "string"}, "messageId": {"type": "string"}, "runId": {"type": "string"}, "sourceModuleId": {"type": "string"}, "channelModuleId": {"type": "string"}}, "required": ["conversationId", "messageId", "runId", "sourceModuleId", "channelModuleId"]},
+      "output": {"type": "object", "properties": {"system": {"type": "string"}}, "additionalProperties": false}},
+    {
+      "name": "settings",
+      "agentTool": false,
+      "description": "Configure the QQ gateway and inspect binding and connection status.",
+      "visibility": ["owner"],
+      "output": {
+        "anyOf": [
+          { "type": "object", "properties": { "version": { "const": 1 }, "values": { "type": "object" }, "sections": { "type": "array", "items": { "type": "object" } } }, "required": ["version", "values", "sections"] },
+          { "type": "object", "properties": { "ok": { "type": "boolean" }, "message": { "type": "string" } }, "required": ["ok", "message"] }
+        ]
+      },
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string" },
+          "values": { "type": "object", "properties": {}, "additionalProperties": true },
+          "input": { "type": "object", "properties": {}, "additionalProperties": true }
+        },
+        "required": ["action"]
+      }
+    },
     {
       "name": "observation-points",
       "description": "Read the observation inventory shipped with this exact application version.",
@@ -40,6 +66,7 @@
     },
     {
       "name": "deliver",
+      "agentTool": false,
       "description": "Send one notification to the bound owner. Returns the delivery outcome; never retried by Chrona.",
       "visibility": [
         "modules"
@@ -149,6 +176,7 @@
     },
     {
       "name": "request-status",
+      "agentTool": false,
       "readOnly": true,
       "description": "Read the bound owner's persisted QQ request by exact inbound requestId, or omit it to inspect the latest timestamped intake. Reports intake, Chat-owned execution, generated reply metadata, and QQ delivery evidence. Latest intake must be correlated with the user's issue. Platform acceptance does not establish that the user saw the message.",
       "visibility": ["owner", "modules"],
@@ -161,6 +189,7 @@
     },
     {
       "name": "reply",
+      "agentTool": false,
       "policy": "ask",
       "description": "A reply in the qq:dm conversation: a passive reply to the message it answers while that window lasts, otherwise through notify.send.",
       "visibility": [
@@ -199,6 +228,7 @@
           "workspace": {
             "type": "string"
           },
+          "format": { "type": "string", "enum": ["text", "markdown"] },
           "attachments": {
             "type": "string",
             "description": "JSON array of the reply's files, with appId"
