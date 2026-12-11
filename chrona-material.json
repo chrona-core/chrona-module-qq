@@ -1,6 +1,8 @@
 {
   "schema": 1,
   "source": [
+    "DEVELOPMENT.md",
+    "LICENSE",
     "approval-test.ts",
     "bind-code.ts",
     "bot.ts",
@@ -8,25 +10,32 @@
     "bun.lock",
     "chat-conversations.ts",
     "configuration.ts",
-    "DEVELOPMENT.md",
     "format-test.ts",
     "index.ts",
-    "LICENSE",
+    "meta.json",
     "migrate-storage.ts",
     "module.json",
-    "official.ts",
     "observation-declarations.json",
     "observations.ts",
+    "official.ts",
     "offline-harness.ts",
     "package.json",
     "regression-test.ts",
     "relay.ts",
     "test.ts",
+    "tsconfig.json",
     "unconfigured-harness.ts"
   ],
-  "artifacts": [{ "path": "observation-points.json", "sha256": "be32d7c9ab328de5f2e05f76d76999e517fcf4c3aa7520c795886cce2be3eacc" }],
+  "artifacts": [
+    {
+      "path": "observation-points.json",
+      "sha256": "be32d7c9ab328de5f2e05f76d76999e517fcf4c3aa7520c795886cce2be3eacc"
+    }
+  ],
   "build": {
-    "commands": ["bun build-observations.ts"],
+    "commands": [
+      "bun build-observations.ts"
+    ],
     "toolchain": "Bun with the Chrona SDK supplied by the host",
     "target": "trusted-local host"
   }

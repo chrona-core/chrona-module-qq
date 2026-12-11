@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { Store } from '../../chrona-module-chat/state';
+import { Store } from '../../chrona-module-chat/engine/channels';
 import { CoreMindStore } from '../../chrona-module-mind/core-store';
 import { CoreMindService } from '../../chrona-module-mind/core-service';
 import { syncFollowUps } from '../../chrona-module-mind/core-follow-up';
@@ -24,7 +24,7 @@ test.each([
   const mindStore = new CoreMindStore(join(dir, 'mind'));
   let done = false, failBeforeChat = true, loseReceipt = true, loseNotice = true, revision = 'v1';
   let noticeCalls = 0;
-  const submissions: { contextId?: string; content: string[]; prompt: string }[] = [];
+  const submissions: { contextId?: string; prompt: string; turnSource: Parameters<Store['hookScope']>[0] }[] = [];
   const store = new Store(join(dir, 'chat'), join(dir, 'content'), async (target, args) => {
     if (target === 'agent.providers') return { items: [{id:'pi', available:true, hash:revision, revision, capabilities:{conversation:true,images:true}}] };
     if (target === 'agent.run') {
@@ -150,22 +150,22 @@ test.each([
     expect(submissions).toHaveLength(1);
     done = false;
     await qq.send({ ...first, externalId: 'ordinary-after-follow-up', text: '开始', quotedExternalId: 'qq:out:follow-up' });
-    expect(submissions[1]?.prompt).toContain(notice);
-    expect(submissions[1]?.prompt).toContain(answer);
+    expect(submissions[1]?.prompt).toBe(`开始\n\nQuoted message supplied with this input:\n${notices()[0].text}`);
+    expect(store.hookScope(submissions[1]!.turnSource)).toEqual({ channelModuleId: origin.moduleId });
     done = true;
     await qq.poll();
     revision = 'v2';
     await qq.send({...first,externalId:'message-2',text:'old context'});
     await qq.poll();
-    expect(delivered.at(-1)?.text).toContain('/new');
-    expect(submissions).toHaveLength(2);
+    expect(submissions).toHaveLength(3);
+    expect(submissions[2]).toMatchObject({ contextId: 'ctx', prompt: 'old context' });
     await qq.newSession();
     await expect(qq.send({ ...decision, externalId: 'quoted-from-another-session', quotedExternalId: 'qq:out:follow-up' })).rejects.toThrow('不属于当前会话');
     binding = {...binding,openid:'new-owner'};
     expect(await qq.requestStatus('message-1')).toEqual({received:false});
     await qq.send({...first,externalId:'message-3',text:'fresh start'});
-    expect(submissions).toHaveLength(3);
-    expect(submissions[2].contextId).toBeUndefined();
+    expect(submissions).toHaveLength(4);
+    expect(submissions[3].contextId).toBeUndefined();
     expect(store.list()).toHaveLength(2);
   } finally { store.close(); mindStore.close(); notifyStore.close(); await rm(dir,{recursive:true,force:true}); }
 });

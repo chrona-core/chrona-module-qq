@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "title": "QQ",
+  "titleZh": "QQ",
+  "description": "在 QQ 中接收私聊和通知。",
+  "descriptionEn": "Connect private conversations and notifications to QQ.",
+  "category": "Connectivity",
+  "categoryZh": "连接",
+  "icon": "messages-square"
+}

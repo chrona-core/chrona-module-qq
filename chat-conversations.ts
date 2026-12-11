@@ -7,16 +7,16 @@ type Image = { name: string; mime: string; base64: string };
 type Reply = { id: string; text: string };
 type Status = { found: boolean; commandState?: string; execution?: { runId: string; state: string | null; active: boolean | null; terminalConfirmed: boolean; streamPending: boolean } | null; supplemental?: boolean; replyGenerated?: boolean; reply?: Reply | null };
 type Delivery = 'pending' | 'platform-accepted' | 'platform-rejected' | 'retryable-rejection' | 'outcome-unknown' | 'outbox-queued' | 'withheld';
-type Route = { owner: string; workspace: string; receivedAt: string; session: string; reply?: Reply; delivery?: Delivery; externalId?: string; complete?: boolean };
+type Route = { quoteRef?: string; quoteId?: string; boundAt?: string; owner: string; workspace: string; receivedAt: string; session: string; reply?: Reply; delivery?: Delivery; externalId?: string; complete?: boolean };
 type FollowUpDecision = 'start' | 'pause' | 'cancel';
 type FollowUpDelivery = { outcome: 'accepted'; receiptRef: string | null } | { outcome: 'rejected'; retryable: boolean; error: string } | { outcome: 'uncertain'; error: string };
 const FOLLOW_UP_QUOTE_RETENTION_MS = 30 * 24 * 3_600_000;
 const followUpDecisions = new Map<string, FollowUpDecision>([['开始', 'start'], ['暂停', 'pause'], ['取消', 'cancel']]);
 type FollowUp = { owner: string; workspace: string; boundAt: string; session: string; text: string; waitHours: number; pursuitId?: string; receipt?: string; acceptedAt?: string; recordedAt?: string; decision?: { value: FollowUpDecision; receivedAt: string; requestId: string; text: string; recorded?: boolean } };
-type State = { current: Record<string, string>; requests: Record<string, Route>; notifications: Record<string, { owner: string; workspace: string; text: string }>; followUps?: Record<string, FollowUp> };
+type State = { current: Record<string, string>; requests: Record<string, Route>; notifications: Record<string, { owner: string; workspace: string; boundAt?: string; text: string }>; followUps?: Record<string, FollowUp> };
 type Options = {
   dataDir: string;
-  call: (target: string, args: Record<string, unknown>) => Promise<{ json: string }>;
+  call: (target: string, args: Record<string, unknown>) => Promise<unknown>;
   binding: () => Promise<QqBinding | null>;
   authorizeFollowUpReply?: (key: string, pursuitId: string, session: string) => Promise<boolean>;
   deliver: (item: QqReplyItem) => Promise<string>;
@@ -56,7 +56,8 @@ export function createChatConversations({ dataDir, call, binding, authorizeFollo
     await rename(file + '.next', file);
   }
   async function chat<T>(operation: string, args: Record<string, unknown>): Promise<T> {
-    return JSON.parse((await call(`chat.channel-${operation}`, args)).json) as T;
+    const result = await call(`chat.channel-${operation}`, args);
+    return (result && typeof result === 'object' && 'json' in result && typeof result.json === 'string' ? JSON.parse(result.json) : result) as T;
   }
   async function recordFollowUp(state: State, item: FollowUp) {
     if (item.receipt && !item.recordedAt) {
@@ -80,6 +81,18 @@ export function createChatConversations({ dataDir, call, binding, authorizeFollo
   const ownerKey = (owner: QqBinding) => createHash('sha256').update(JSON.stringify([owner.workspaceId, owner.openid])).digest('hex');
   const status = (route: Route, requestId: string) => chat<Status | null>('status', { id: route.session, requestId });
   return {
+    quote: (marker: string, request: string, session: string) => serial(async () => {
+      const unavailable = { available: false } as const;
+      const owner = await binding(), state = await load();
+      const route = Object.hasOwn(state.requests, request) ? state.requests[request] : undefined;
+      if (!owner || !route || !belongs(route, owner) || route.boundAt !== owner.boundAt || route.session !== session || route.quoteRef !== marker || !route.quoteId) return unavailable;
+      const quoted = Object.values(state.requests).find(item => item.externalId === route.quoteId && item.session === session &&
+        item.boundAt === owner.boundAt && belongs(item, owner));
+      const followUp = Object.values(state.followUps ?? {}).find(item => item.receipt === route.quoteId && item.session === session &&
+        item.boundAt === owner.boundAt && belongs(item, owner));
+      const text = quoted?.reply?.text || followUp?.text;
+      return text ? { available: true as const, text: text.slice(0, 8000) } : unavailable;
+    }),
     send: (input: Omit<Parameters<QqChatPort['send']>[0], 'attachments'> & { attachments?: Image[] }) => {
       const receivedAt = input.receivedAt ?? new Date().toISOString();
       return serial(async () => {
@@ -90,16 +103,22 @@ export function createChatConversations({ dataDir, call, binding, authorizeFollo
         const previous = route && !route.complete && !route.delivery ? await status(route, requestId) : undefined;
         if (!route || previous?.found === false || previous?.supplemental && previous.commandState === 'prepared') {
           const quoted = input.quotedExternalId;
-          const reply = quoted && Object.values(state.requests).find(row => belongs(row, owner) && row.externalId === quoted && row.session === (route?.session ?? state.current[key]));
-          const notification = quoted && Object.hasOwn(state.notifications, quoted) ? state.notifications[quoted] : undefined;
           const currentSession = route?.session ?? state.current[key];
+          const reply = quoted && Object.values(state.requests).find(row => row.externalId === quoted);
+          const previousFollowUp = quoted && Object.values(state.followUps ?? {}).find(item => item.receipt === quoted);
+          const notification = quoted && Object.hasOwn(state.notifications, quoted) ? state.notifications[quoted] : undefined;
+          if (reply && (!belongs(reply, owner) || reply.session !== currentSession || reply.boundAt !== undefined && reply.boundAt !== owner.boundAt) ||
+            previousFollowUp && (!belongs(previousFollowUp, owner) || previousFollowUp.session !== currentSession || previousFollowUp.boundAt !== owner.boundAt) ||
+            notification && (!belongs(notification, owner) || notification.boundAt !== undefined && notification.boundAt !== owner.boundAt)) {
+            throw new QqForeignQuote('引用消息不属于当前会话。');
+          }
           const questions = Object.entries(state.followUps ?? {}).filter(([, item]) =>
             item.receipt && item.session === currentSession && item.boundAt === owner.boundAt && belongs(item, owner));
           for (const [, item] of questions) await recordFollowUp(state, item);
           const quotedQuestion = quoted ? questions.find(([, item]) => item.receipt === quoted) : undefined;
-          const quote = (reply && reply.reply?.text) || quotedQuestion?.[1].text ||
+          const quote = input.quotedText || (reply && reply.reply?.text) || quotedQuestion?.[1].text ||
             (notification && belongs(notification, owner) ? notification.text : undefined);
-          if (quoted && !quote) throw new QqForeignQuote('引用消息不属于当前会话。');
+          const quoteRef = quoted && !quote ? createHash('sha256').update(JSON.stringify([key, requestId, quoted])).digest('hex') : undefined;
           const decision = followUpDecisions.get(input.text.trim());
           if (decision && !input.attachments?.length) {
             const candidates = quoted ? (quotedQuestion ? [quotedQuestion] : []) : questions;
@@ -123,11 +142,12 @@ export function createChatConversations({ dataDir, call, binding, authorizeFollo
           const session = route?.session ?? state.current[key] ?? (await chat<{ id: string }>('open', { requestKey: createHash('sha256').update(JSON.stringify([key, requestId])).digest('hex') })).id;
           if (!route) {
             state.current[key] = session;
-            route = { owner: owner.openid, workspace: owner.workspaceId, receivedAt, session };
+            route = { owner: owner.openid, workspace: owner.workspaceId, boundAt: owner.boundAt, receivedAt, session,
+              ...(quoteRef && quoted ? { quoteRef, quoteId: quoted } : {}) };
             Object.defineProperty(state.requests, requestId, { value: route, enumerable: true, writable: true });
             await save(state);
           }
-          const result = await chat<Status | null>('send', { id: session, requestId, text: input.text, images: input.attachments ?? [], ...(quote ? { quote: quote.slice(0, 8000) } : {}) });
+          const result = await chat<Status | null>('send', { id: session, requestId, text: input.text, images: input.attachments ?? [], ...(quote ? { quote: quote.slice(0, 8000) } : route.quoteRef ? { quoteRef: route.quoteRef } : {}) });
           if (!result) {
             if (state.current[key] === session) delete state.current[key];
             route.complete = true;
@@ -203,7 +223,7 @@ export function createChatConversations({ dataDir, call, binding, authorizeFollo
     record: (text: string, externalId: string, owner: QqBinding) => serial(async () => {
       const state = await load();
       Object.defineProperty(state.notifications, externalId, {
-        value: { owner: owner.openid, workspace: owner.workspaceId, text }, enumerable: true, configurable: true,
+        value: { ...ownerRoute(owner), boundAt: owner.boundAt, text }, enumerable: true, configurable: true,
       });
       await save(state);
       return { ok: true };
@@ -274,6 +294,10 @@ export function createChatConversations({ dataDir, call, binding, authorizeFollo
           if (route?.delivery === 'pending') { route.delivery = outcome; await save(state); }
         }).finally(() => { delivering.delete(item.inReplyTo!); });
       }
+      return serial(async () => {
+        const state = await load(), owner = await binding();
+        return Object.values(state.requests).some(route => belongs(route, owner) && !route.complete && !route.delivery);
+      });
     },
   };
 }

@@ -83,7 +83,7 @@ export const isReplyImage = (file: QqReplyItem["attachments"][number]) => Boolea
 
 /** Sends the owner's message to Chrona (`chat.send`); returns at once. `reply` is an immediate answer (e.g. `/new`). */
 export class QqForeignQuote extends Error {}
-export type QqChatPort = { send(input: { workspaceId: string; key: "qq:dm"; channel: "chrona_qqbot"; text: string; externalId: string; receivedAt?: string; quotedExternalId?: string; attachments?: QqC2cMessage["attachments"] }): Promise<{ reply?: string }> };
+export type QqChatPort = { send(input: { workspaceId: string; key: "qq:dm"; channel: "chrona_qqbot"; text: string; externalId: string; receivedAt?: string; quotedExternalId?: string; quotedText?: string; attachments?: QqC2cMessage["attachments"] }): Promise<{ reply?: string }> };
 const HELP_WORDS = new Set(["help", "帮助", "?", "？", "用法", "菜单"]);
 const UNBOUND = "【Chrona】这是 Chrona 的私人管家机器人，尚未绑定主人。主人请在 Chrona 管理端取得一次性绑定码后发送：绑定 <绑定码>。未绑定前不处理任何其他内容。";
 const NOT_OWNER = "【Chrona】这是私人机器人，你没有使用权限。本条未做任何处理。";
@@ -199,7 +199,7 @@ export function createQqBotHandler({ state, chat, reply, enqueueFinal, resolveAp
     const entry = { message, binding, answered: false, timer: timers.setTimeout(() => { if (!entry.answered) void send(SLOW_ACK); }, SLOW_ACK_MS) };
     asked.set(message.id, entry);
     let result: { reply?: string }, accepted = false;
-    try { result = await chat.send({ workspaceId: binding.workspaceId, channel: DEDICATED_CHANNEL, key: "qq:dm", text: message.content, externalId: message.id, ...(message.receivedAt ? { receivedAt: message.receivedAt } : {}), ...(message.quotedId ? { quotedExternalId: message.quotedId } : {}), ...(message.attachments?.length ? { attachments: message.attachments } : {}) }); accepted = true; }
+    try { result = await chat.send({ workspaceId: binding.workspaceId, channel: DEDICATED_CHANNEL, key: "qq:dm", text: message.content, externalId: message.id, ...(message.receivedAt ? { receivedAt: message.receivedAt } : {}), ...(message.quotedId ? { quotedExternalId: message.quotedId } : {}), ...(message.quoted ? { quotedText: message.quoted } : {}), ...(message.attachments?.length ? { attachments: message.attachments } : {}) }); accepted = true; }
     catch (error) {
       const foreignQuote = error instanceof QqForeignQuote;
       log(foreignQuote ? "qq.foreign_quote" : "qq.chat_failed", { error: String(error).slice(0, 500) });

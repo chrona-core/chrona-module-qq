@@ -8,6 +8,7 @@ import type { ChatConversations } from "./chat-conversations";
 export type Call = (target: string, args: Record<string, unknown>) => Promise<unknown>;
 type Attachment = { name: string; ref: string | null; mime: string; size: number };
 type Download = (attachment: QqAttachment) => Promise<{ name: string; mime: string; bytes: Uint8Array }>;
+type ChatImage = NonNullable<Parameters<ChatConversations['send']>[0]['attachments']>[number];
 
 /** Files stay with the channel conversation. Never expose a local path. */
 export function qqReplyText(message: { text: string; attachments: Attachment[] }, publicUrl: string | null, sessionId: string | null) {
@@ -22,7 +23,7 @@ export function approvalBinding(binding: QqBinding) {
 /** `call` is sync (resolves to the tool's result); `notify` is an async call to notify.send. */
 /** What the QQ module asks notify.send for: a final reply to the bound owner. */
 export type FinalNotice = { key: string; level: "now"; title: string; body: string; recipient: string; responds: true; session?: string };
-export function createRelay({ call, notify, publicUrl, download, conversations }: { conversations?: Pick<ChatConversations, "send" | "newSession" | "externalId" | "record"> & { attach: (file: Awaited<ReturnType<Download>>) => Promise<unknown>; file?: (messageId: string, ref: string) => Promise<{ base64: string; mime: string }> }; call: Call; notify: (args: FinalNotice) => Promise<unknown>; publicUrl: string | null; download: Download }) {
+export function createRelay({ call, notify, publicUrl, download, conversations }: { conversations?: Pick<ChatConversations, "send" | "newSession" | "externalId" | "record"> & { attach: (file: Awaited<ReturnType<Download>>) => Promise<ChatImage>; file?: (messageId: string, ref: string) => Promise<{ base64: string; mime: string }> }; call: Call; notify: (args: FinalNotice) => Promise<unknown>; publicUrl: string | null; download: Download }) {
   function app() { if (!conversations) throw new Error("QQ conversation application is unavailable"); return conversations; }
   const send: QqChatPort["send"] = async input => {
     // `/new` clears the current private-message route.
