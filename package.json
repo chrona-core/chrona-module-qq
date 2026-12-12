@@ -6,9 +6,12 @@
   },
   "scripts": {
     "configure": "bun configuration.ts",
-    "bind-code": "bun bind-code.ts"
+    "bind-code": "bun bind-code.ts",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "fast-check": "3.23.2"
+    "fast-check": "3.23.2",
+    "@types/bun": "1.3.14",
+    "typescript": "5.9.3"
   }
 }

@@ -1,4 +1,4 @@
-import { applicationCall, chrona, ModelError, on } from "chrona";
+import { applicationCall, chrona, ModelError, on, onDisconnect } from "chrona";
 import { createHash } from "node:crypto";
 import { rename } from "node:fs/promises";
 import { join } from "node:path";
@@ -30,6 +30,21 @@ on("tool", async event => {
       throw new ModelError("forbidden", "QQ hook requires a verified QQ conversation");
     }
     return { result: { system: ["This is a private QQ bot conversation. Your reply is delivered to the bound QQ owner.", current.role].filter(Boolean).join("\n\n") } };
+  }
+  if (event.id === 'channel-capabilities') return { result: { chat: true } };
+  if (event.id === 'quote') {
+    const caller = event.caller, runId = event.call?.executionRunId, marker = String(args.marker ?? '');
+    if (caller?.kind !== 'module' || caller.moduleId !== chrona.dependencies.chat || !runId || !/^[0-9a-f]{64}$/.test(marker)) {
+      return { result: { available: false } };
+    }
+    await startup;
+    try {
+      const scope = await applicationCall<{ conversationId: string; requestId: string } | null>('chat.channel-quote', { runId, quoteRef: marker });
+      return { result: scope ? await conversations.quote(marker, scope.requestId, scope.conversationId) : { available: false } };
+    } catch (error) {
+      log('qq.quote_unavailable', { code: error instanceof ModelError ? error.code : 'failed' });
+      return { result: { available: false } };
+    }
   }
   if (event.id === "settings") {
     // The kernel admits owner calls and modules whose uses match qq.settings.
@@ -86,7 +101,11 @@ async function reportReady(ready: boolean, binding?: string) {
   channelBinding = binding;
   const at = new Date().toISOString();
   try {
-    const reply = await chrona.call({ moduleId: chrona.dependencies["notify"]!, tool: "channel" }, { channel: "chrona_qqbot", tool: "deliver", ready, at, approvalCapable: true, followUpCapable: true, ...(binding ? { binding, requestAccess: true } : {}) });
+    const recipientId = chrona.dependencies.notify;
+    if (!recipientId) return false;
+    const mount = (tool: string) => applicationCall<{ callbackId: string }>('module-callback.mount', { recipientId, tool });
+    const [delivery, status] = await Promise.all([mount('deliver'), mount('follow-up-status')]);
+    const reply = await chrona.call({ moduleId: recipientId, tool: "channel" }, { callbackId: delivery.callbackId, statusCallbackId: status.callbackId, channel: "chrona_qqbot", tool: "deliver", ready, at, approvalCapable: true, followUpCapable: true, ...(binding ? { binding, requestAccess: true } : {}) });
     if (reply && typeof reply === "object" && "error" in reply) throw new Error("Channel registration rejected");
     return true;
   } catch { log("qq.channel_report_failed"); return false; }
@@ -100,12 +119,25 @@ async function followUpAllowed(deliveryKey: string, key: string, session: string
   const notify = await applicationCall<{ allowed?: boolean }>('notify.follow-up-access', { key: deliveryKey });
   return notify.allowed === true;
 }
-let polling = false;
-setInterval(() => {
-  if (polling) return;
-  polling = true;
-  void conversations.poll().catch(error => log('qq.conversation_poll_failed', { error: String(error) })).finally(() => { polling = false; });
-}, 1000);
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
+let polling = false, wakePending = false, disconnected = false;
+function wakePoll(delay = 0) {
+  if (disconnected) return;
+  if (polling) { wakePending = true; return; }
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(async () => {
+    polling = true;
+    let active = false;
+    try { active = await conversations.poll(); }
+    catch (error) { log('qq.conversation_poll_failed', { error: String(error) }); active = true; }
+    finally {
+      polling = false;
+      if (active || wakePending) { wakePending = false; wakePoll(1000); }
+    }
+  }, delay);
+}
+onDisconnect(() => { disconnected = true; clearTimeout(pollTimer); });
+void startup.then(() => wakePoll());
 type QqSettings = { enabled: boolean; appId: string; publicUrl: string; role?: string };
 type SavedSettings = QqSettings & { credential: "kernel" | "legacy"; keyHash: string | null };
 const settingsPath = join(chrona.paths.data, "qq-settings.json");
@@ -207,7 +239,9 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
   const tokens = createQqTokenSource({ appId, readSecret: async () => secret, log });
   const state = createQqBotState(chrona.paths.data, appId);
   conversationBinding = () => state.binding();
-  const relay = createRelay({ conversations, call: (target, args) => applicationCall(target, args), notify: args => chrona.call({ moduleId: chrona.dependencies["notify"]!, tool: "send" }, args, { mode: "async", key: `final:${String(args.key)}` }),
+  const relay = createRelay({ conversations: { ...conversations, async send(input) {
+    try { return await conversations.send(input); } finally { wakePoll(); }
+  } }, call: (target, args) => applicationCall(target, args), notify: args => chrona.call({ moduleId: chrona.dependencies["notify"]!, tool: "send" }, args, { mode: "async", key: `final:${String(args.key)}` }),
     publicUrl: configuration?.publicUrl ?? null, download: downloadQqAttachment });
   let recipients = new Set<string>(), reportedBinding: string | null | undefined;
   let accepting = true;

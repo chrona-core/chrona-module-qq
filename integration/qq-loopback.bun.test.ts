@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startModule } from "../../Chrona/packages/app-sdk/testing";
@@ -7,6 +7,7 @@ import { Store } from "../../chrona-module-chat/engine/channels";
 import { createQqBotState } from "../bot";
 import { configureQq } from "../configuration";
 import { approvalBinding } from "../relay";
+import observationPoints from "../observation-points.json";
 
 const appId = "12345", openid = "owner-qq", workspaceId = "workspace-qq";
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -87,7 +88,7 @@ function message(id: string, content: string, author = openid) {
 
 const guardian = resolve(import.meta.dir, `../../Chrona/packages/process/bin/${process.platform}-${process.arch}/chrona-process-guardian${process.platform === "win32" ? ".exe" : ""}`);
 
-test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-016] [QQ-017] [QQ-019] QQ resumes and replays against a loopback gateway with the same Chat request and reply", async () => {
+test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [QQ-017] [QQ-019] [QQ-020] QQ resumes and replays against a loopback gateway with the same Chat request and reply", async () => {
   const dir = await mkdtemp(join(tmpdir(), "qq-loopback-"));
   const qq = startQqEndpoint();
   const env = { CHRONA_DATA: join(dir, "qq"), CHRONA_CONTENT: join(dir, "qq-content"), CHRONA_MODULE: resolve(import.meta.dir, ".."),
@@ -121,14 +122,16 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-016] [QQ-017] [Q
       if (holdCredential) { credentialRead.resolve(); await allowCredential.promise; }
       return { value: kernelCredential ? { clientSecret: "loopback-secret" } : {} };
     },
+    "module-callback.mount": args => ({ callbackId: `mounted-${args.tool}` }),
     "notify.channel": args => { registrations.push(args); return { registered: true }; },
     "notify.send": () => ({ id: "queued-qq-reply", status: "queued" }),
     "chat.channel-open": args => json({ id: store.create("test", [], String(args.requestKey), false, false, origin).id }),
     "chat.channel-send": async args => {
       requests.push(args);
-      const result = await store.channelMessage(String(args.id), origin, String(args.requestId), String(args.text), args.images as Parameters<Store["channelMessage"]>[4], typeof args.quote === "string" ? args.quote : undefined);
-      return json(result ? { accepted: true } : null);
+      const result = await store.channelMessage(String(args.id), origin, String(args.requestId), String(args.text), args.images as Parameters<Store["channelMessage"]>[4], typeof args.quote === "string" ? args.quote : undefined, typeof args.quoteRef === "string" ? args.quoteRef : undefined);
+      return result ? { accepted: true } : null;
     },
+    "chat.channel-quote": args => store.channelQuote(String(args.runId), origin.moduleId, String(args.quoteRef)),
     "chat.channel-status": async args => {
       if (args.requestId === blockedStatus) {
         blockedReads++;
@@ -145,9 +148,10 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-016] [QQ-017] [Q
     "notify.follow-up-access": () => ({ allowed: true }),
   } });
   let runtime: Awaited<ReturnType<typeof start>> | undefined;
-  const sendTool = async (id: string, args: Record<string, unknown>, caller: unknown = owner) => {
+  const sendTool = async (id: string, args: Record<string, unknown>, caller: unknown = owner, executionRunId?: string) => {
     const now = new Date().toISOString();
-    const response = await runtime!.send({ trigger: { kind: "tool", id, args, caller, firedAt: now }, now, params: {} });
+    const call = executionRunId ? { id: "quote-call", key: null, attempt: 1, chain: [], executionRunId } : undefined;
+    const response = await runtime!.send({ trigger: { kind: "tool", id, args, caller, call, firedAt: now }, now, params: {} });
     if (response.error) throw Error(response.error);
     return response.result?.result;
   };
@@ -162,6 +166,10 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-016] [QQ-017] [Q
     await writeFile(secretFile, "loopback-secret", { mode: 0o600 });
     await configureQq(env.CHRONA_DATA, { appId, secretFile });
     runtime = await start();
+    const author = { kind: "module", module: "author", moduleId: "author", hash: "test-author" };
+    expect(await sendTool("observation-points", {}, author)).toEqual({ json: JSON.stringify(observationPoints) });
+    await expect(sendTool("observation-points", {}, notify)).rejects.toThrow("Author is required");
+    await expect(sendTool("observation-points", {}, owner)).rejects.toThrow("Author is required");
     const initialSettings = await sendTool("settings", { action: "read" });
     expect(initialSettings).toMatchObject({ version: 1, values: { appId, enabled: true, publicUrl: "", role: "" }, managedCredentials: ["qq_bot"],
       banners: [expect.objectContaining({ text: expect.stringContaining("QQ gateway:") }), expect.objectContaining({ text: expect.stringContaining("bound on") })],
@@ -215,7 +223,7 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-016] [QQ-017] [Q
     const saved = store.get(session).messages[0];
     expect(saved).toMatchObject({ role: "user", text: "", attachments: [{ name: "sample.png", size: png.length }] });
     expect(store.image(session, saved.attachments[0].id)).toEqual({ mime: "image/png", base64: png.toString("base64") });
-    expect(submissions[0]).toMatchObject({ prompt: "", content: [saved.attachments[0].ref] });
+    expect(submissions[0]).toMatchObject({ prompt: "", attachments: [saved.attachments[0].ref] });
 
     first.close(1012, "fixture disconnect");
     const resumed = await until("QQ Resume", () => qq.frames[1]?.find(frame => frame.op === 6));
@@ -263,7 +271,7 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-016] [QQ-017] [Q
     await until("quoted Chat run", async () => (await status("quoted")).execution?.runId);
     expect(await status("original")).toEqual(delivered);
     expect(requests[1]).toMatchObject({ id: session, requestId: "quoted", quote: answer });
-    expect(submissions[1]).toMatchObject({ prompt: "reply to the receipt", contextId: "context-qq" });
+    expect(submissions[1]).toMatchObject({ prompt: `reply to the receipt\n\nQuoted message supplied with this input:\n${answer}`, contextId: "context-qq" });
 
     const partial = "x".repeat(2000) + "y".repeat(2000) + "z";
     answers.set("run-2", partial);
@@ -315,7 +323,7 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-016] [QQ-017] [Q
     const acceptedImages = requests[2]?.images as { name: string; mime: string; base64: string }[];
     expect(acceptedImages.map(({ name, mime }) => ({ name, mime }))).toEqual(ordered.map(({ filename }) => ({ name: filename, mime: "image/png" })));
     expect(Buffer.from(acceptedImages[0]!.base64, "base64").equals(imageAtLimit)).toBe(true);
-    expect(submissions[2]).toMatchObject({ prompt: "ten images", content: expect.any(Array) });
+    expect(submissions[2]).toMatchObject({ prompt: "ten images", attachments: expect.any(Array) });
     blockedStatus = "ten";
     dispatch(restarted, 10, "C2C_MESSAGE_CREATE", message("switch", "/new"));
     expect((await until("session switch", () => postsFor("switch")[0])).content).toContain("已开始新会话");
@@ -406,6 +414,35 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-016] [QQ-017] [Q
     expect(outbox[0]!.params.args).toMatchObject({ recipient: `chrona_qq:${openid}`, session: currentSession, format: "markdown",
       key: "response:qq-final:push:external-reply" });
     expect(String(outbox[0]!.params.args.body)).toContain("report.txt");
+
+    dispatch(restarted, 20, "C2C_MESSAGE_CREATE", message("switch-for-marker", "/new"));
+    await until("fresh conversation for quote lookup", () => postsFor("switch-for-marker")[0]);
+    dispatch(restarted, 21, "C2C_MESSAGE_CREATE", { ...message("quote-marker", "Look at the quoted message"), message_reference: { message_id: "late-quote" } });
+    const markerRun = await until("marker Chat run", async () => (await status("quote-marker")).execution?.runId);
+    const marker = String(requests.find(request => request.requestId === "quote-marker")?.quoteRef);
+    expect(marker).toMatch(/^[0-9a-f]{64}$/);
+    expect(submissions.at(-1)?.prompt).toBe(`Look at the quoted message\n\nQuoted message reference supplied with this input: ${marker}`);
+    const chat = { kind: "module", module: "chat", moduleId: "chat", hash: "chat-test" };
+    const unavailable = { available: false };
+    expect(await sendTool("quote", { marker }, chat, markerRun)).toEqual(unavailable);
+
+    // Simulate late durable receipt evidence for the previously unknown QQ message.
+    const journalPath = join(env.CHRONA_DATA, "chat-routing.json");
+    const journal = await Bun.file(journalPath).json();
+    const route = journal.requests["quote-marker"];
+    journal.requests["older-qq-message"] = { owner: route.owner, workspace: route.workspace, session: route.session, boundAt: route.boundAt,
+      receivedAt: route.receivedAt, externalId: "qq:out:late-quote", reply: { id: "late-reply", text: "Confirmed quoted reply" }, delivery: "platform-accepted" };
+    await writeFile(`${journalPath}.test`, JSON.stringify(journal));
+    await rename(`${journalPath}.test`, journalPath);
+    expect(await sendTool("quote", { marker }, chat, markerRun)).toEqual({ available: true, text: "Confirmed quoted reply" });
+    expect(await sendTool("quote", { marker }, chat, "run-2")).toEqual(unavailable);
+    expect(await sendTool("quote", { marker: "0".repeat(64) }, chat, markerRun)).toEqual(unavailable);
+    expect(await sendTool("quote", { marker }, owner, markerRun)).toEqual(unavailable);
+    expect(await sendTool("quote", { marker }, chat)).toEqual(unavailable);
+    answers.set(markerRun, "Marker reply");
+    await until("marker Chat completion", async () => (await status("quote-marker")).delivery === "platform-accepted" || undefined);
+    expect(await sendTool("quote", { marker }, chat, markerRun)).toEqual(unavailable);
+
     const postsBeforeDisable = qq.posts.length;
     const disabled = { ...config, enabled: false, publicUrl: "https://example.invalid/chrona" };
     expect(await sendTool("settings", { action: "write", values: disabled })).toMatchObject({ values: disabled, banners: [{ text: "QQ gateway is not running." }, expect.anything()] });
