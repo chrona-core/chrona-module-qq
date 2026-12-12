@@ -220,6 +220,10 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
     });
     expect(intake).toMatchObject({ received: true, execution: { runId: "run-1" }, delivery: "no-evidence" });
     const session = intake.sessionId!;
+    const commandsBeforeStatus = [requests.length, submissions.length, postsFor("original").length];
+    expect(await status("original")).toMatchObject({ sessionId: session, execution: { runId: "run-1" }, delivery: "no-evidence" });
+    expect(await status("not-received")).toEqual({ received: false });
+    expect([requests.length, submissions.length, postsFor("original").length]).toEqual(commandsBeforeStatus);
     const saved = store.get(session).messages[0];
     expect(saved).toMatchObject({ role: "user", text: "", attachments: [{ name: "sample.png", size: png.length }] });
     expect(store.image(session, saved.attachments[0].id)).toEqual({ mime: "image/png", base64: png.toString("base64") });
