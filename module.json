@@ -1,4 +1,16 @@
 {
+  "manifestVersion": 1,
+  "version": "0.1.0",
+  "provides": {
+    "channels": "1.0.0"
+  },
+  "requires": {
+    "chat.channels": "^1.0.0"
+  },
+  "optional": {
+    "notify.delivery": "^1.0.0",
+    "mind.memory": "^1.0.0"
+  },
   "name": "qq",
   "description": "Chrona's private QQ bot: owner binding, the Chat-backed private conversation, approval buttons, and the QQ channel for the notify module.",
   "entry": "index.ts",
@@ -22,9 +34,9 @@
   "secrets": [{ "name": "qq_bot", "label": "QQ bot", "fields": [{ "name": "clientSecret", "label": "AppSecret" }] }],
   "beforeAgentStart": {"tool": "before-agent-start", "scope": "channel"},
   "tools": [
-    {"name": "channel-capabilities","description": "Declares support for opening and sending Chat channel conversations.","visibility": ["modules"],"readOnly": true,"agentCallable": false,"parameters": {"type": "object","properties": {},"required": []},"output": {"type": "object","properties": {"chat": {"const": true}},"required": ["chat"],"additionalProperties": false}},
-    {"name": "quote","description": "Look up the exact message marker supplied in this QQ turn if its text is needed.","visibility": ["modules", "owner"],"readOnly": true,"retainInput": false,"parameters": {"type": "object","properties": {"marker": {"type": "string"}},"required": ["marker"]},"output": {"type": "object","properties": {"available": {"type": "boolean"},"text": {"type": "string"}},"required": ["available"],"additionalProperties": false}},
-    {"name": "before-agent-start", "description": "Provide per-turn context for an authorized run.", "visibility": ["kernel"], "readOnly": true, "retainInput": false,
+    {"name": "channel-capabilities", "contract": "channels","description": "Declares support for opening and sending Chat channel conversations.","visibility": ["modules"],"readOnly": true,"agentCallable": false,"parameters": {"type": "object","properties": {},"required": []},"output": {"type": "object","properties": {"chat": {"const": true}},"required": ["chat"],"additionalProperties": false}},
+    {"name": "quote", "contract": "channels","description": "Look up the exact message marker supplied in this QQ turn if its text is needed.","visibility": ["modules", "owner"],"readOnly": true,"retainInput": false,"parameters": {"type": "object","properties": {"marker": {"type": "string"}},"required": ["marker"]},"output": {"type": "object","properties": {"available": {"type": "boolean"},"text": {"type": "string"}},"required": ["available"],"additionalProperties": false}},
+    {"name": "before-agent-start", "contract": "channels", "description": "Provide per-turn context for an authorized run.", "visibility": ["kernel"], "readOnly": true, "retainInput": false,
       "parameters": {"type": "object", "properties": {"conversationId": {"type": "string"}, "messageId": {"type": "string"}, "runId": {"type": "string"}, "sourceModuleId": {"type": "string"}, "channelModuleId": {"type": "string"}}, "required": ["conversationId", "messageId", "runId", "sourceModuleId", "channelModuleId"]},
       "output": {"type": "object", "properties": {"system": {"type": "string"}}, "additionalProperties": false}},
     {
@@ -50,6 +62,7 @@
     },
     {
       "name": "observation-points",
+      "contract": "channels",
       "description": "Read the observation inventory shipped with this exact application version.",
       "visibility": ["modules"],
       "readOnly": true,
@@ -58,6 +71,7 @@
     },
     {
       "name": "follow-up-status",
+      "contract": "channels",
       "readOnly": true,
       "description": "Read proof of the original notification and its correlated owner reply for Notify.",
       "visibility": ["modules"],
@@ -71,6 +85,7 @@
     },
     {
       "name": "deliver",
+      "contract": "channels",
       "agentTool": false,
       "description": "Send one notification to the bound owner. Returns the delivery outcome; never retried by Chrona.",
       "visibility": [
@@ -181,6 +196,7 @@
     },
     {
       "name": "request-status",
+      "contract": "channels",
       "agentTool": false,
       "readOnly": true,
       "description": "Read the bound owner's persisted QQ request by exact inbound requestId, or omit it to inspect the latest timestamped intake. Reports intake, Chat-owned execution, generated reply metadata, and QQ delivery evidence. Latest intake must be correlated with the user's issue. Platform acceptance does not establish that the user saw the message.",
@@ -194,6 +210,7 @@
     },
     {
       "name": "reply",
+      "contract": "channels",
       "agentTool": false,
       "policy": "ask",
       "description": "A reply in the qq:dm conversation: a passive reply to the message it answers while that window lasts, otherwise through notify.send.",
