@@ -6,32 +6,21 @@ import { startModule, paths } from "chrona/testing";
 // Offline: without local configuration the module stays up, reports the channel unready to notify and refuses deliveries.
 const registrations: Record<string, unknown>[] = [];
 const module = await startModule("unconfigured-harness.ts", { stubs: {
+  "module-callback.mount": args => ({ callbackId: `mounted-${args.tool}` }),
   "notify.channel": (args: Record<string, unknown>) => { registrations.push(args); return { registered: true }; },
 } });
 const now = "2026-10-23T00:00:00Z";
 try {
-  for (let i = 0; i < 100 && !existsSync(join(paths.data, "unconfigured-ready")); i++) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.ok(existsSync(join(paths.data, "unconfigured-ready")));
-  // Startup finishes after the readiness report is answered; until then deliveries are refused as retryable.
+  const params = { enabled: false, appId: "", publicUrl: "", role: "" };
+  const register = () => module.send({ trigger: { kind: "register", id: "register", firedAt: now }, now, params });
+  assert.equal((await register()).error, undefined);
   const deliver = () => module.send({ trigger: { kind: "tool", id: "deliver", firedAt: now, args: { key: "n1", title: "t", body: "b" }, caller: { kind: "module", module: "notify", moduleId: "notify", hash: "h" } }, now, params: {} });
-  let reply = await deliver();
-  for (let i = 0; i < 100 && reply.result?.result?.error === "QQ bot is starting"; i++) { await new Promise(resolve => setTimeout(resolve, 20)); reply = await deliver(); }
-  assert.deepEqual(reply.result?.result, { outcome: "rejected", retryable: false, error: "QQ bot is not configured" });
-  assert.deepEqual(module.calls.map((call: { params: { target: string } }) => targetName(call.params.target)), ["notify.channel"]);
-  assert.equal(targetName(module.calls[0].params.target), "notify.channel");
-  assert.equal(module.calls[0].params.mode, "sync");
-  assert.deepEqual(module.calls[0].params.args, { channel: "chrona_qqbot", tool: "deliver", ready: false, at: module.calls[0].params.args.at, approvalCapable: true, followUpCapable: true });
-  assert.equal((await module.send({ trigger: { kind: "activated", id: "activated", firedAt: now }, now, params: {} })).error, undefined, "activation refreshes channel readiness");
-  assert.equal(targetName(module.calls[1].params.target), "notify.channel");
-  assert.equal(module.calls[1].params.args.tool, "deliver");
-  assert.equal(module.calls[1].params.args.ready, false);
-  const activated = () => module.send({ trigger: { kind: "activated", id: "activated", firedAt: now }, now, params: {} });
-  assert.equal((await activated()).error, undefined);
-  assert.equal((await activated()).error, undefined);
-  assert.equal(registrations.length, 4);
+  assert.deepEqual((await deliver()).result?.result, { outcome: "rejected", retryable: false, error: "QQ bot is not configured" });
+  assert.equal((await register()).error, undefined);
+  assert.equal(registrations.length, 2);
   for (const { at, ...registration } of registrations) {
     assert.equal(typeof at, "string");
-    assert.deepEqual(registration, { channel: "chrona_qqbot", tool: "deliver", ready: false, approvalCapable: true, followUpCapable: true });
+    assert.deepEqual(registration, { callbackId: "mounted-deliver", statusCallbackId: "mounted-follow-up-status", channel: "chrona_qqbot", tool: "deliver", ready: false, approvalCapable: true, followUpCapable: true });
   }
   const unconfiguredReply = await module.send({ trigger: { kind: "tool", id: "reply", firedAt: now, args: { session: "s", message: "m", text: "hello", workspace: "w" } }, now, params: {} });
   assert.equal(unconfiguredReply.error, undefined);
@@ -39,10 +28,3 @@ try {
   assert.deepEqual((await deliver()).result?.result, { outcome: "rejected", retryable: false, error: "QQ bot is not configured" });
   assert.equal(existsSync(join(paths.data, "network-attempts")), false);
 } finally { await module.stop(); }
-
-function targetName(raw: unknown): string {
-  if (typeof raw === "string") return raw;
-  const target = raw as { moduleId: string; tool: string };
-  const names: Record<string, string> = {};
-  return `${names[target.moduleId] ?? target.moduleId.replace(/-id$/, "")}.${target.tool}`;
-}

@@ -1,5 +1,5 @@
 // A missing credential must never contact QQ, including a gateway connection.
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { chrona } from "chrona";
 const denied = () => {
@@ -9,4 +9,3 @@ const denied = () => {
 globalThis.fetch = Object.assign(denied, { preconnect: denied });
 globalThis.WebSocket = new Proxy(globalThis.WebSocket, { construct: denied });
 await import("./index");
-writeFileSync(join(chrona.paths.data, "unconfigured-ready"), "ready");

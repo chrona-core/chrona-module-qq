@@ -18,4 +18,4 @@ globalThis.WebSocket = new Proxy(globalThis.WebSocket, {
     return new Socket(`ws://${endpoint.host}/qq`);
   },
 });
-await import("../index");
+await import(`${process.env.CHRONA_MODULE}/index.ts`);

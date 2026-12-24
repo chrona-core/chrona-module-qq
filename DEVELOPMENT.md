@@ -4,8 +4,8 @@
 
 `chat-conversations.ts` 及会话路由测试属于本应用私有源码，可按本应用需求修改；`applicationCall` 与 `readItems` 由宿主 `chrona` SDK 提供。
 
-`configuration.ts` 是外部配置入口：`bun configuration.ts /absolute/qq-data-directory < configuration.json`。输入包含数字字符串 `appId`、绝对 `secretFile`，可选 `publicUrl`；它仅写应用私有 `qq-host.json`。运行时直接读取本应用配置并保留 secretFile 的私有普通文件/属主/非空校验及 token 刷新时读取，不依赖主仓 QQ 环境接线或 QQ 专属凭据适配器。
+在 `settings.config.ts` 中声明网关开关、AppID、公开 URL 和角色提示。保存 `qq_bot.clientSecret` 后通过完整代际启用网关。应用只在登记时使用生效设置，`settings` 负责读取和校验。
 
-`bind-code.ts` 保留应用自有绑定维护入口：向 stdin 传入 `{ dataDir, appId, workspaceId, ttlMinutes, replace }`；dataDir 是 QQ 自身数据目录。复用 `createQqBotState().createChallenge()`，仅保存绑定码 hash，不访问 Chrona 数据库。配置或绑定维护前停止所属应用进程。
+绑定维护先停止应用。`bun bind-code.ts` 从标准输入接收 `{ dataDir, appId, workspaceId, ttlMinutes, replace }`，dataDir 指向 `gateway` 数据树。绑定码只保存摘要。
 
-本轮仅迁移/编辑源码并做文件、导入、JSON 与 diff 静态检查；没有构建、编译、测试、lint、typecheck、安装、模型/服务调用、提交或推送。`vendor/`、既有运行/浏览器制品、`bun.lock`、`chrona-material.json`、材料 hash/pin 未因本轮源码修改而重算，旧制品不能证明这些修改已生效。后续发行须在授权构建后生成真实制品、锁与材料记录。
+使用 `chrona package prepare` 和 `chrona package build` 生成独立包。运行包内的所有测试脚本，并在源码目录运行 `bun run typecheck` 和 `bun test`。回环测试从同级 `release/qq` 启动独立包。

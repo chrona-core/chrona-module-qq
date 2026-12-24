@@ -8,7 +8,7 @@ import { CoreMindService } from '../../chrona-module-mind/core-service';
 import { syncFollowUps } from '../../chrona-module-mind/core-follow-up';
 import { RUNTIME_ACCESS } from '../../chrona-module-mind/core-runtime';
 import { createNotify } from '../../chrona-module-notify/notify';
-import { openStore } from '../../chrona-module-notify/store';
+import { openStore } from '../../chrona-module-notify/test-storage';
 import { testDirectory } from '../../chrona-module-notify/test-directory';
 import { createChatConversations } from '../chat-conversations';
 import type { QqBinding, QqReplyItem } from '../bot';

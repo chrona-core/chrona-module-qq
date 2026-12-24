@@ -11,8 +11,8 @@ import { parseC2cEvent, downloadQqAttachment } from "./official";
 
 const fixture = await mkdtemp(join(tmpdir(), "qq-regression-"));
 const originalData = process.env.CHRONA_DATA, originalContent = process.env.CHRONA_CONTENT;
-const data = join(fixture, "data"), content = join(fixture, "content");
-process.env.CHRONA_DATA = data; process.env.CHRONA_CONTENT = content;
+const root = join(fixture, "data"), data = join(root, ".chrona-resources/gateway"), content = join(fixture, "content");
+process.env.CHRONA_DATA = root; process.env.CHRONA_CONTENT = content;
 try {
 const now = new Date("2026-10-25T14:00:00Z"), appId = "123456";
 const state = createQqBotState(data, appId);
@@ -66,7 +66,7 @@ const routedCall = async (target: string, args: Record<string, unknown>) => {
   return {};
 };
 const conversations = createChatConversations({
-  dataDir: data, call: routedCall as any, binding: async () => binding, deliver: async () => "passive",
+  dataDir: join(fixture, "relay"), call: routedCall as any, binding: async () => binding, deliver: async () => "passive",
 });
 const relay = createRelay({ conversations, publicUrl: null, download: async a => ({ name: a.name, mime: "image/png", bytes: new Uint8Array([1]) }), notify: async args => { notices.push(args); }, call: routedCall });
 const parsed = parseC2cEvent({ id: "picture", author: { user_openid: "owner" }, content: "", timestamp: now.toISOString(), attachments: [{ url: "https://gchat.qpic.cn/image", filename: "image.png", content_type: "image/png" }] })!;
@@ -85,9 +85,15 @@ await assert.rejects(downloadQqAttachment({ url: "https://evil.invalid/image", n
 
 // The real entry's deliver handler -> bot -> official transport, with all network stubbed in the child.
 await mkdir(data, { recursive: true });
-const mod = await startModule("offline-harness.ts", { stubs: { "secrets.get": () => ({ value: { clientSecret: "fake-next-secret" } }) } });
+const mod = await startModule("offline-harness.ts", { stubs: { "module-callback.mount": args => ({ callbackId: `mounted-${args.tool}` }), "secrets.get": () => ({ value: { clientSecret: "fake-next-secret" } }) } });
 try {
-  for (let i = 0; i < 200 && !mod.calls.some((c: { params: { target?: unknown } }) => targetName(c.params.target) === "notify.channel"); i++) await new Promise(r => setTimeout(r, 10));
+  let params = { enabled: true, appId, publicUrl: "", role: "" };
+  const register = async () => {
+    const time = now.toISOString();
+    const response = await mod.send({ trigger: { kind: "register", id: "register", firedAt: time }, now: time, params });
+    assert.equal(response.error, undefined);
+  };
+  await register();
   const deliver = async (key: string, extra: Record<string, unknown> = {}) => mod.send({ trigger: { kind: "tool", id: "deliver", firedAt: now.toISOString(), args: { key, title: "Title", body: "**markdown**", recipient: `chrona_qq:${binding.openid}`, ...extra }, caller: { kind: "module", module: "notify", moduleId: "notify", hash: "h" } }, now: now.toISOString(), params: {} });
   assert.equal((await deliver("explicit", { format: "markdown" })).result?.result.outcome, "accepted");
   assert.equal((await deliver("default")).result?.result.outcome, "accepted");
@@ -95,28 +101,31 @@ try {
     const invalid = (await deliver("bad", { format })).result?.result;
     assert.equal(invalid.outcome, "rejected"); assert.match(invalid.error, /^invalid:/);
   }
-  const payloads = (await readFile(join(data, "offline-payloads.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  const payloads = (await readFile(join(root, "offline-payloads.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
   assert.equal(payloads.length, 2); assert.equal(payloads[0].msg_type, 2); assert.equal(payloads[0].markdown.content, "Title\n\n**markdown**"); assert.equal(payloads[1].msg_type, 0);
   const { notifications } = JSON.parse(await readFile(join(data, "chat-routing.json"), "utf8"));
   assert.deepEqual(Object.values(notifications), [
-    { owner: binding.openid, workspace: binding.workspaceId, text: "Title\n\n**markdown**" },
-    { owner: binding.openid, workspace: binding.workspaceId, text: "Title\n\n**markdown**" },
+    { owner: binding.openid, boundAt: binding.boundAt, workspace: binding.workspaceId, text: "Title\n\n**markdown**" },
+    { owner: binding.openid, boundAt: binding.boundAt, workspace: binding.workspaceId, text: "Title\n\n**markdown**" },
   ]);
   assert.equal(mod.calls.filter((c: { params: { target?: unknown } }) => String(targetName(c.params.target)).startsWith("chat.")).length, 0);
   const setting = async (args: Record<string, unknown>) => {
-    const reply = await mod.send({ trigger: { kind: "tool", id: "settings", firedAt: now.toISOString(), args, caller: { kind: "owner", via: null } }, now: now.toISOString(), params: {} });
+    const reply = await mod.send({ trigger: { kind: "tool", id: "settings", firedAt: now.toISOString(), args, caller: { kind: "owner", via: null } }, now: now.toISOString(), params });
     assert.equal(reply.error, undefined);
     return reply.result!.result;
   };
-  const legacy = await setting({ action: "read" });
-  assert.deepEqual(legacy.values, { enabled: true, appId: "123456", publicUrl: "", role: "" });
+  assert.deepEqual((await setting({ action: "read" })).values, params);
   const next = { enabled: true, appId: "654321", publicUrl: "https://chrona.example", role: "" };
   assert.equal((await setting({ action: "validate", input: { action: "write", values: next } })).ok, true);
-  const switched = await setting({ action: "write", values: next });
+  params = next;
+  await register();
+  const switched = await setting({ action: "read" });
   assert.deepEqual(switched.values, next);
   assert.match(switched.banners[1].text, /not bound/);
   assert.equal(JSON.stringify(switched).includes("fake-next-secret"), false);
-  assert.deepEqual((await setting({ action: "write", values: { ...next, enabled: false } })).values, { ...next, enabled: false });
+  params = { ...next, enabled: false };
+  await register();
+  assert.deepEqual((await setting({ action: "read" })).values, params);
   assert.equal((await deliver("disabled")).result?.result.retryable, false);
   const registration = mod.calls.filter((call: { params: { target: unknown } }) => targetName(call.params.target) === "notify.channel");
   assert.equal(registration.at(-1)?.params.args.ready, false);

@@ -1,12 +1,10 @@
 import { applicationCall, chrona, ModelError, on, onDisconnect } from "chrona";
 import { createHash } from "node:crypto";
-import { rename } from "node:fs/promises";
-import { join } from "node:path";
+import { storage } from "chrona/storage";
 import { createChronaQqDelivery, createQqBotHandler, createQqBotState, parseApprovalDecision, DEDICATED_PLATFORM, QqPassiveRejection, type DeliveryMessage, type DeliveryOutcome, type QqBinding, type QqReplyItem } from "./bot";
 import { ackQqInteraction, createQqGateway, createQqTokenSource, downloadQqAttachment, sendQqC2c, uploadQqImage, validateQqFormat, type QqLog } from "./official";
 import { approvalBinding, createRelay } from "./relay";
 import { createChatConversations } from './chat-conversations';
-import { readQqConfiguration, readQqSecret } from "./configuration";
 import observationPoints from './observation-points.json';
 
 let intakeGapAt: string | undefined;
@@ -29,7 +27,7 @@ on("tool", async event => {
     if (event.caller?.kind !== "kernel" || args.channelModuleId !== chrona.self.moduleId || args.sourceModuleId !== chrona.dependencies.chat) {
       throw new ModelError("forbidden", "QQ hook requires a verified QQ conversation");
     }
-    return { result: { system: ["This is a private QQ bot conversation. Your reply is delivered to the bound QQ owner.", current.role].filter(Boolean).join("\n\n") } };
+    return { result: { system: ["This is a private QQ bot conversation. Your reply is delivered to the bound QQ owner.", event.params.role].filter(Boolean).join("\n\n") } };
   }
   if (event.id === 'channel-capabilities') return { result: { chat: true } };
   if (event.id === 'quote') {
@@ -50,7 +48,7 @@ on("tool", async event => {
     // The kernel admits owner calls and modules whose uses match qq.settings.
     if (event.caller?.kind !== "owner" && event.caller?.kind !== "module") throw new ModelError("forbidden", "Owner settings required");
     await startup;
-    return { result: await settings(event.args) };
+    return { result: await settings(event.args, parseSettings(event.params)) };
   }
   if (event.id === 'observation-points') {
     if (event.caller?.kind !== 'module' || event.caller.module !== 'author') throw new ModelError('forbidden', 'Author is required');
@@ -91,8 +89,15 @@ on("tool", async event => {
 // Explicit uses reactivates registration when Notify starts or changes version.
 let channelReady: boolean | undefined;
 let channelBinding: string | undefined;
-on("activated", async () => {
-  if (channelReady !== undefined) await reportReady(channelReady, channelBinding);
+on("register", async ({ params }) => {
+  const config = parseSettings(params);
+  const secret = config.enabled ? await readKernelSecret() : undefined;
+    if (runtime && config.appId === current.appId && config.publicUrl === current.publicUrl && secret === currentSecret) {
+    await reportReady(Boolean(channelReady), channelBinding);
+  } else {
+    await reconcileRuntime(config, secret);
+    started();
+  }
   return {};
 });
 // The timestamp orders readiness reports that arrive late.
@@ -111,7 +116,8 @@ async function reportReady(ready: boolean, binding?: string) {
   } catch { log("qq.channel_report_failed"); return false; }
 }
 let conversationBinding = async (): Promise<QqBinding | null> => null;
-const conversations = createChatConversations({ dataDir: chrona.paths.data, call: applicationCall, binding: () => conversationBinding(), deliver: item => reply(item),
+const dataDir = storage.resource("gateway", "tree");
+const conversations = createChatConversations({ dataDir, call: applicationCall, binding: () => conversationBinding(), deliver: item => reply(item),
   authorizeFollowUpReply: async (key, pursuitId, session) => followUpAllowed(key, `mind-follow-up:${pursuitId}`, session, true) });
 async function followUpAllowed(deliveryKey: string, key: string, session: string, reply: boolean) {
   const mind = await applicationCall<{ allowed?: boolean }>('mind.follow-up-authorized', { key, session, reply });
@@ -136,16 +142,12 @@ function wakePoll(delay = 0) {
     }
   }, delay);
 }
-onDisconnect(() => { disconnected = true; clearTimeout(pollTimer); });
+onDisconnect(() => { disconnected = true; clearTimeout(pollTimer); void runtime?.stop(); });
 void startup.then(() => wakePoll());
 type QqSettings = { enabled: boolean; appId: string; publicUrl: string; role?: string };
-type SavedSettings = QqSettings & { credential: "kernel" | "legacy"; keyHash: string | null };
-const settingsPath = join(chrona.paths.data, "qq-settings.json");
-const keyHash = (key: string | undefined) => key ? createHash("sha256").update(key).digest("hex") : null;
 let current: QqSettings = { enabled: false, appId: "", publicUrl: "" };
 let currentSecret: string | undefined;
 let runtime: { stop: () => Promise<void>; status: ReturnType<typeof createQqGateway>["status"]; binding: () => Promise<QqBinding | null> } | undefined;
-let changes = Promise.resolve();
 
 async function readKernelSecret() {
   try { return (await chrona.secret({ name: "qq_bot" })).value.clientSecret || undefined; }
@@ -153,14 +155,6 @@ async function readKernelSecret() {
     log("qq.credential_unavailable", { error: (error as { code?: string }).code ?? "read_failed" });
     return undefined;
   }
-}
-async function readLegacy() {
-  const legacy = await readQqConfiguration(chrona.paths.data);
-  const secret = legacy ? await readQqSecret(legacy.secretFile).catch(error => {
-    log("qq.configuration_failed", { error: String(error) });
-    return undefined;
-  }) : undefined;
-  return { values: legacy ? { enabled: true, appId: legacy.appId, publicUrl: legacy.publicUrl ?? "" } : { enabled: false, appId: "", publicUrl: "" }, secret };
 }
 function parseSettings(raw: unknown): QqSettings {
   const values = raw as Partial<QqSettings> | undefined;
@@ -172,48 +166,28 @@ function parseSettings(raw: unknown): QqSettings {
   if (values.role !== undefined && (typeof values.role !== "string" || values.role.length > 3000)) throw new ModelError("invalid", "QQ role prompt must be at most 3000 characters");
   return { enabled: values.enabled, appId, publicUrl, role: values.role ?? "" };
 }
-async function settings(args: Record<string, unknown>) {
+async function settings(args: Record<string, unknown>, values: QqSettings) {
   if (args.action === "validate") {
     const input = args.input as Record<string, unknown> | undefined;
     if (input?.action !== "write") throw new ModelError("invalid", "Invalid QQ settings action");
-    parseSettings(input.values);
+    const candidate = parseSettings(input.values);
+    if (candidate.enabled && !await readKernelSecret()) throw new ModelError("invalid", "Save the QQ AppSecret before enabling the gateway");
     return { ok: true, message: "" };
   }
-  if (args.action === "write") {
-    const values = parseSettings(args.values);
-    const apply = changes.then(async () => {
-      const file = Bun.file(settingsPath);
-      const previous = await file.exists() ? await file.json() as SavedSettings : null;
-      let secret = await readKernelSecret();
-      let credential: SavedSettings["credential"] = "kernel";
-      if (!secret && (!previous || previous.credential === "legacy")) {
-        const legacy = await readLegacy();
-        if (legacy.values.appId === values.appId) { secret = legacy.secret; credential = "legacy"; }
-      }
-      if (values.enabled && !secret) throw new ModelError("invalid", "Save the QQ AppSecret before enabling the gateway");
-      if (values.enabled && values.appId !== current.appId && secret === currentSecret) throw new ModelError("invalid", "Enter the AppSecret for the new QQ AppID");
-      const tmp = `${settingsPath}.tmp`;
-      await Bun.write(tmp, JSON.stringify({ ...values, credential, keyHash: keyHash(secret) } satisfies SavedSettings));
-      await rename(tmp, settingsPath);
-      await reconcileRuntime(values, secret);
-    });
-    changes = apply.catch(error => { log("qq.settings_apply_failed", { error: (error as { code?: string }).code ?? "apply_failed" }); });
-    await apply;
-  } else if (args.action !== "read") throw new ModelError("invalid", "Invalid QQ settings action");
-  await changes;
+  if (args.action !== "read") throw new ModelError("invalid", "Invalid QQ settings action");
   const secret = await readKernelSecret();
   const binding = await runtime?.binding();
   const status = runtime?.status();
   const owner = binding && createHash("sha256").update(`${DEDICATED_PLATFORM}:${binding.openid}`).digest("hex").slice(0, 12);
   return {
-    version: 1, values: { enabled: current.enabled, appId: current.appId, publicUrl: current.publicUrl, role: current.role ?? "" }, managedCredentials: ["qq_bot"],
+    version: 1, values, managedCredentials: ["qq_bot"],
     banners: [{ tone: status?.state === "ready" ? "success" : "info", text: status ? `QQ gateway: ${status.state}${status.lastCloseCode ? ` (${status.lastCloseCode})` : ""}` : "QQ gateway is not running." },
       { tone: "info", text: binding ? `Owner ${owner} bound on ${binding.boundAt}.` : "Owner is not bound. Generate a binding code with the QQ binding command and send it to the bot." },
-      ...(secret && secret !== currentSecret ? [{ tone: "warning", text: "Save settings to apply the saved QQ credential." }] : [])],
+      ...(values.enabled && secret !== currentSecret ? [{ tone: "warning", text: "Restart the gateway to apply the changed QQ credential." }] : [])],
     sections: [{ id: "qq-connection", title: "QQ bot connection", validate: true, fields: [
       { key: "enabled", kind: "boolean", label: "Enable QQ gateway" },
       { key: "appId", kind: "string", label: "AppID", monospace: true },
-      { key: "clientSecret", kind: "secret", label: "AppSecret", secretName: "qq_bot", secretField: "clientSecret", configured: Boolean(secret || currentSecret) },
+      { key: "clientSecret", kind: "secret", label: "AppSecret", secretName: "qq_bot", secretField: "clientSecret", configured: Boolean(secret) },
       { key: "publicUrl", kind: "string", label: "Public URL" },
       { key: "role", kind: "string", label: "QQ bot role prompt" },
     ] }],
@@ -221,7 +195,6 @@ async function settings(args: Record<string, unknown>) {
 }
 
 async function reconcileRuntime(configuration: QqSettings, secret: string | undefined) {
-  if (runtime && configuration.enabled === current.enabled && configuration.appId === current.appId && configuration.publicUrl === current.publicUrl && secret === currentSecret) { current = configuration; return; }
   const previous = runtime;
   runtime = undefined;
   current = configuration;
@@ -237,7 +210,7 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
   if (!configuration.enabled || !configuration.appId || !secret) return;
   const appId = configuration.appId;
   const tokens = createQqTokenSource({ appId, readSecret: async () => secret, log });
-  const state = createQqBotState(chrona.paths.data, appId);
+  const state = createQqBotState(dataDir, appId);
   conversationBinding = () => state.binding();
   const relay = createRelay({ conversations: { ...conversations, async send(input) {
     try { return await conversations.send(input); } finally { wakePoll(); }
@@ -331,15 +304,3 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
   } };
   await writeStatus();
 }
-try {
-  const file = Bun.file(settingsPath);
-  if (await file.exists()) {
-    const saved = await file.json() as SavedSettings;
-    const legacy = saved.credential === "legacy" ? await readLegacy() : undefined;
-    const secret = legacy ? legacy.values.appId === saved.appId ? legacy.secret : undefined : await readKernelSecret();
-    await reconcileRuntime(saved, saved.keyHash === keyHash(secret) ? secret : undefined);
-  } else {
-    const legacy = await readLegacy();
-    await reconcileRuntime(legacy.values, legacy.secret);
-  }
-} finally { started(); }

@@ -5,7 +5,6 @@ import { join, resolve } from "node:path";
 import { startModule } from "../../Chrona/packages/app-sdk/testing";
 import { Store } from "../../chrona-module-chat/engine/channels";
 import { createQqBotState } from "../bot";
-import { configureQq } from "../configuration";
 import { approvalBinding } from "../relay";
 import observationPoints from "../observation-points.json";
 
@@ -91,7 +90,7 @@ const guardian = resolve(import.meta.dir, `../../Chrona/packages/process/bin/${p
 test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [QQ-017] [QQ-019] [QQ-020] QQ resumes and replays against a loopback gateway with the same Chat request and reply", async () => {
   const dir = await mkdtemp(join(tmpdir(), "qq-loopback-"));
   const qq = startQqEndpoint();
-  const env = { CHRONA_DATA: join(dir, "qq"), CHRONA_CONTENT: join(dir, "qq-content"), CHRONA_MODULE: resolve(import.meta.dir, ".."),
+  const env = { CHRONA_DATA: join(dir, "qq"), CHRONA_CONTENT: join(dir, "qq-content"), CHRONA_MODULE: resolve(import.meta.dir, "../../release/qq"),
     CHRONA_PROCESS_HELPER: process.env.CHRONA_PROCESS_HELPER ?? guardian, QQ_TEST_ENDPOINT: qq.server.url.href };
   const previous = Object.keys(env).map(key => [key, process.env[key]] as const);
   Object.assign(process.env, env);
@@ -116,8 +115,9 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
   });
   store.version = "chat-test";
   const credentialRead = Promise.withResolvers<void>(), allowCredential = Promise.withResolvers<void>();
-  let holdCredential = false, kernelCredential = false;
-  const start = () => startModule("integration/loopback-qq-harness.ts", { stubs: {
+  let holdCredential = false, kernelCredential = true;
+  let params = { enabled: true, appId, publicUrl: "", role: "" };
+  const start = () => startModule(join(import.meta.dir, "loopback-qq-harness.ts"), { stubs: {
     "secrets.get": async () => {
       if (holdCredential) { credentialRead.resolve(); await allowCredential.promise; }
       return { value: kernelCredential ? { clientSecret: "loopback-secret" } : {} };
@@ -148,24 +148,28 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
     "notify.follow-up-access": () => ({ allowed: true }),
   } });
   let runtime: Awaited<ReturnType<typeof start>> | undefined;
+  const register = async () => {
+    const now = new Date().toISOString();
+    const response = await runtime!.send({ trigger: { kind: "register", id: "register", firedAt: now }, now, params });
+    expect(response.error).toBeUndefined();
+  };
   const sendTool = async (id: string, args: Record<string, unknown>, caller: unknown = owner, executionRunId?: string) => {
     const now = new Date().toISOString();
     const call = executionRunId ? { id: "quote-call", key: null, attempt: 1, chain: [], executionRunId } : undefined;
-    const response = await runtime!.send({ trigger: { kind: "tool", id, args, caller, call, firedAt: now }, now, params: {} });
+    const response = await runtime!.send({ trigger: { kind: "tool", id, args, caller, call, firedAt: now }, now, params });
     if (response.error) throw Error(response.error);
     return response.result?.result;
   };
   const status = async (requestId: string) => await sendTool("request-status", { requestId }) as RequestStatus;
   const postsFor = (id: string) => qq.posts.filter(post => post.msg_id === id);
   try {
-    const state = createQqBotState(env.CHRONA_DATA, appId);
+    const gateway = join(env.CHRONA_DATA, ".chrona-resources/gateway");
+    const state = createQqBotState(gateway, appId);
     const time = new Date(), { code } = await state.createChallenge({ workspaceId, now: time });
     const binding = await state.redeem(openid, code, time);
     if (!binding.ok) throw Error("Could not bind the synthetic QQ owner");
-    const secretFile = join(env.CHRONA_DATA, "synthetic-secret");
-    await writeFile(secretFile, "loopback-secret", { mode: 0o600 });
-    await configureQq(env.CHRONA_DATA, { appId, secretFile });
     runtime = await start();
+    await register();
     const author = { kind: "module", module: "author", moduleId: "author", hash: "test-author" };
     expect(await sendTool("observation-points", {}, author)).toEqual({ json: JSON.stringify(observationPoints) });
     await expect(sendTool("observation-points", {}, notify)).rejects.toThrow("Author is required");
@@ -176,8 +180,10 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
       sections: [{ fields: expect.arrayContaining([{ key: "clientSecret", kind: "secret", secretName: "qq_bot", secretField: "clientSecret", configured: true, label: "AppSecret" }]) }] });
     expect(JSON.stringify(initialSettings)).not.toContain("loopback-secret");
     expect(registrations).toEqual([expect.objectContaining({ ready: true, binding: approvalBinding(binding.binding), requestAccess: true })]);
-    await expect(sendTool("settings", { action: "write", values: { appId: "67890", enabled: true, publicUrl: "" } }))
+    kernelCredential = false;
+    await expect(sendTool("settings", { action: "validate", input: { action: "write", values: params } }))
       .rejects.toThrow("Save the QQ AppSecret before enabling the gateway");
+    kernelCredential = true;
     expect(await sendTool("settings", { action: "read" })).toMatchObject({ values: { appId, enabled: true } });
     expect(await sendTool("deliver", { key: "stale", title: "stale", body: "stale", binding: "retired-binding" }, notify))
       .toEqual({ outcome: "rejected", retryable: false, error: "QQ account binding changed before delivery" });
@@ -196,7 +202,6 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
     ] as const) {
       const values = { ...config, ...patch };
       await expect(sendTool("settings", { action: "validate", input: { action: "write", values } })).rejects.toThrow(error);
-      await expect(sendTool("settings", { action: "write", values })).rejects.toThrow(error);
     }
     await expect(sendTool("settings", { action: "unsupported" })).rejects.toThrow("Invalid QQ settings action");
     expect(await sendTool("settings", { action: "validate", input: { action: "write", values: config } })).toEqual({ ok: true, message: "" });
@@ -207,8 +212,8 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
 
     const first = await until("QQ Identify", () => qq.frames[0]?.find(frame => frame.op === 2) && qq.connections[0]);
     dispatch(first, 1, "READY", { session_id: "session-qq" });
-    kernelCredential = true;
-    expect(await sendTool("settings", { action: "write", values: config })).toMatchObject({ values: config });
+    params = config;
+    expect(await sendTool("settings", { action: "read" })).toMatchObject({ values: config });
     expect(await hook()).toEqual({ system: `${qqContext}\n\n${config.role}` });
     expect(qq.connections).toHaveLength(1);
     expect(qq.tokenRequests).toHaveLength(1);
@@ -261,11 +266,13 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
     await runtime.stop();
     holdCredential = true;
     runtime = await start();
+    const registering = register();
     try {
       await credentialRead.promise;
       expect(await sendTool("deliver", { key: "startup", title: "Startup", body: "Startup" }, notify))
         .toEqual({ outcome: "rejected", retryable: true, error: "QQ bot is starting" });
     } finally { holdCredential = false; allowCredential.resolve(); }
+    await registering;
     expect(await sendTool("settings", { action: "read" })).toMatchObject({ values: config });
     expect(await hook()).toEqual({ system: `${qqContext}\n\n${config.role}` });
     const restarted = await until("QQ Identify after process restart", () => qq.frames[2]?.find(frame => frame.op === 2) && qq.connections[2]);
@@ -431,7 +438,7 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
     expect(await sendTool("quote", { marker }, chat, markerRun)).toEqual(unavailable);
 
     // Simulate late durable receipt evidence for the previously unknown QQ message.
-    const journalPath = join(env.CHRONA_DATA, "chat-routing.json");
+    const journalPath = join(gateway, "chat-routing.json");
     const journal = await Bun.file(journalPath).json();
     const route = journal.requests["quote-marker"];
     journal.requests["older-qq-message"] = { owner: route.owner, workspace: route.workspace, session: route.session, boundAt: route.boundAt,
@@ -449,12 +456,15 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
 
     const postsBeforeDisable = qq.posts.length;
     const disabled = { ...config, enabled: false, publicUrl: "https://example.invalid/chrona" };
-    expect(await sendTool("settings", { action: "write", values: disabled })).toMatchObject({ values: disabled, banners: [{ text: "QQ gateway is not running." }, expect.anything()] });
+    params = disabled;
+    await register();
+    expect(await sendTool("settings", { action: "read" })).toMatchObject({ values: disabled, banners: [{ text: "QQ gateway is not running." }, expect.anything()] });
     expect(await sendTool("deliver", delivery, notify)).toEqual({ outcome: "rejected", retryable: false, error: "QQ bot is not configured" });
     expect(qq.posts).toHaveLength(postsBeforeDisable);
     expect(await status("original")).toEqual({ received: false });
     await runtime.stop();
     runtime = await start();
+    await register();
     expect(await sendTool("settings", { action: "read" })).toMatchObject({ values: disabled });
     expect(qq.tokenRequests).toHaveLength(2);
   } finally {
