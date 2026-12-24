@@ -268,7 +268,7 @@ export function createChronaQqDelivery({ tokens, allowedRecipients, publicUrl, f
     const allowed = allowedRecipients();
     const recipient = message.recipient ?? (allowed.size === 1 ? [...allowed][0]! : "");
     const openid = recipient.startsWith(`${DEDICATED_PLATFORM}:`) ? recipient.slice(DEDICATED_PLATFORM.length + 1) : "";
-    if (!OPENID.test(openid) || !allowedRecipients().has(recipient)) return { outcome: "rejected", retryable: false, error: "Recipient is not authorized" };
+    if (!OPENID.test(openid) || !allowed.has(recipient)) return { outcome: "rejected", retryable: false, error: "Recipient is not authorized" };
     const at = now(), window = (sent.get(recipient) ?? []).filter(t => at - t < 60_000);
     if (parts.length > perMinute) return invalidQqMessage("message requires too many QQ sends");
     if (window.length + parts.length > perMinute) return { outcome: "rejected", retryable: true, error: "Local QQ rate limit" };

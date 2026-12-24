@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DEDICATED_PLATFORM, QqForeignQuote, type QqBinding, type QqChatPort, type QqReplyItem } from './bot';
+import { DEDICATED_PLATFORM, QqForeignQuote, type DeliveryOutcome, type QqBinding, type QqChatPort, type QqReplyItem } from './bot';
 
 type Image = { name: string; mime: string; base64: string };
 type Reply = { id: string; text: string };
@@ -9,7 +9,6 @@ type Status = { found: boolean; commandState?: string; execution?: { runId: stri
 type Delivery = 'pending' | 'platform-accepted' | 'platform-rejected' | 'retryable-rejection' | 'outcome-unknown' | 'outbox-queued' | 'withheld';
 type Route = { quoteRef?: string; quoteId?: string; boundAt?: string; owner: string; workspace: string; receivedAt: string; session: string; reply?: Reply; delivery?: Delivery; externalId?: string; complete?: boolean };
 type FollowUpDecision = 'start' | 'pause' | 'cancel';
-type FollowUpDelivery = { outcome: 'accepted'; receiptRef: string | null } | { outcome: 'rejected'; retryable: boolean; error: string } | { outcome: 'uncertain'; error: string };
 const FOLLOW_UP_QUOTE_RETENTION_MS = 30 * 24 * 3_600_000;
 const followUpDecisions = new Map<string, FollowUpDecision>([['开始', 'start'], ['暂停', 'pause'], ['取消', 'cancel']]);
 type FollowUp = { owner: string; workspace: string; boundAt: string; session: string; text: string; waitHours: number; pursuitId?: string; receipt?: string; acceptedAt?: string; recordedAt?: string; decision?: { value: FollowUpDecision; receivedAt: string; requestId: string; text: string; recorded?: boolean } };
@@ -173,7 +172,7 @@ export function createChatConversations({ dataDir, call, binding, authorizeFollo
       const state = await load(), route = Object.values(state.requests).find(row => row.reply?.id === messageId);
       if (route && route.externalId !== externalId) { route.externalId = externalId; await save(state); }
     }),
-    deliverFollowUp: (input: { key: string; session: string; text: string; owner: QqBinding; waitHours: number; pursuitId?: string }, send: () => Promise<FollowUpDelivery>, authorize?: () => Promise<boolean>) => serial(async (): Promise<FollowUpDelivery> => {
+    deliverFollowUp: (input: { key: string; session: string; text: string; owner: QqBinding; waitHours: number; pursuitId?: string }, send: () => Promise<DeliveryOutcome>, authorize?: () => Promise<boolean>) => serial(async (): Promise<DeliveryOutcome> => {
       const { key, session, text, owner, waitHours, pursuitId } = input;
       const state = await load(), current = await binding();
       if (!Number.isInteger(waitHours) || waitHours < 1 || waitHours > 168 || state.current[ownerKey(owner)] !== session ||

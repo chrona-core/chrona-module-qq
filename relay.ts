@@ -1,17 +1,15 @@
 import { splitQqContent } from "./official";
 import { createHash } from "node:crypto";
-import { isReplyImage, type ApprovalDecision, type QqBinding, type QqChatPort, type QqReplyItem } from "./bot";
+import { DEDICATED_CHANNEL, isReplyImage, type ApprovalDecision, type QqBinding, type QqChatPort, type QqReplyItem } from "./bot";
 import type { QqAttachment } from "./official";
 import type { ChatConversations } from "./chat-conversations";
 
 /** Everything the QQ module asks of Chrona, as routed calls (`chrona.call`): `chat.*`, `approvals.*`, `notify.send`. */
 export type Call = (target: string, args: Record<string, unknown>) => Promise<unknown>;
-type Attachment = { name: string; ref: string | null; mime: string; size: number };
 type Download = (attachment: QqAttachment) => Promise<{ name: string; mime: string; bytes: Uint8Array }>;
-type ChatImage = NonNullable<Parameters<ChatConversations['send']>[0]['attachments']>[number];
 
 /** Files stay with the channel conversation. Never expose a local path. */
-export function qqReplyText(message: { text: string; attachments: Attachment[] }, publicUrl: string | null, sessionId: string | null) {
+export function qqReplyText(message: Pick<QqReplyItem, "text" | "attachments">, publicUrl: string | null, sessionId: string | null) {
   const link = publicUrl && sessionId ? `${publicUrl.replace(/\/$/, "")}/chat?conversation=${encodeURIComponent(sessionId)}` : null;
   return [message.text, ...message.attachments.map(file => link && file.ref ? `${file.name}：${link}` : `${file.name}（请在 Chrona 网页查看附件）`)].join("\n\n");
 }
@@ -23,7 +21,7 @@ export function approvalBinding(binding: QqBinding) {
 /** `call` is sync (resolves to the tool's result); `notify` is an async call to notify.send. */
 /** What the QQ module asks notify.send for: a final reply to the bound owner. */
 export type FinalNotice = { key: string; level: "now"; title: string; body: string; recipient: string; responds: true; session?: string };
-export function createRelay({ call, notify, publicUrl, download, conversations }: { conversations?: Pick<ChatConversations, "send" | "newSession" | "externalId" | "record"> & { attach: (file: Awaited<ReturnType<Download>>) => Promise<ChatImage>; file?: (messageId: string, ref: string) => Promise<{ base64: string; mime: string }> }; call: Call; notify: (args: FinalNotice) => Promise<unknown>; publicUrl: string | null; download: Download }) {
+export function createRelay({ call, notify, publicUrl, download, conversations }: { conversations?: Pick<ChatConversations, "send" | "newSession" | "externalId" | "record" | "attach"> & { file?: (messageId: string, ref: string) => Promise<{ base64: string; mime: string }> }; call: Call; notify: (args: FinalNotice) => Promise<unknown>; publicUrl: string | null; download: Download }) {
   function app() { if (!conversations) throw new Error("QQ conversation application is unavailable"); return conversations; }
   const send: QqChatPort["send"] = async input => {
     // `/new` clears the current private-message route.
@@ -45,7 +43,7 @@ export function createRelay({ call, notify, publicUrl, download, conversations }
     replyText: (item: Pick<QqReplyItem, "text" | "attachments" | "sessionId">) => qqReplyText(item, publicUrl, item.sessionId),
     /** The bound owner's decision on one open approval, addressed by an id prefix. */
     async resolveApproval(binding: QqBinding, decision: ApprovalDecision) {
-      const channel = { channel: 'chrona_qqbot', binding: approvalBinding(binding) };
+      const channel = { channel: DEDICATED_CHANNEL, binding: approvalBinding(binding) };
       const result = await call('notify.approval-decision', { ...channel, approval: decision.ref, decision: decision.decision });
       if (!result || typeof result !== 'object' || !('status' in result) || result.status === 'forbidden')
         return '【Chrona】此入口未获审批授权，请在网页处理审批。';

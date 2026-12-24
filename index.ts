@@ -1,7 +1,7 @@
 import { applicationCall, chrona, ModelError, on, onDisconnect } from "chrona";
 import { createHash } from "node:crypto";
 import { storage } from "chrona/storage";
-import { createChronaQqDelivery, createQqBotHandler, createQqBotState, parseApprovalDecision, DEDICATED_PLATFORM, QqPassiveRejection, type DeliveryMessage, type DeliveryOutcome, type QqBinding, type QqReplyItem } from "./bot";
+import { createChronaQqDelivery, createQqBotHandler, createQqBotState, parseApprovalDecision, DEDICATED_CHANNEL, DEDICATED_PLATFORM, QqPassiveRejection, type DeliveryMessage, type DeliveryOutcome, type QqBinding, type QqReplyItem } from "./bot";
 import { ackQqInteraction, createQqGateway, createQqTokenSource, downloadQqAttachment, sendQqC2c, uploadQqImage, validateQqFormat, type QqLog } from "./official";
 import { approvalBinding, createRelay } from "./relay";
 import { createChatConversations } from './chat-conversations';
@@ -15,12 +15,12 @@ const log: QqLog = (event, fields = {}) => {
 type Args = Record<string, string | boolean | number | undefined>;
 // Registered before any await: calls can arrive while the module is still starting.
 let inbound = Promise.resolve();
-let intakeCoverage = (): { from: string; through: string } | null => null;
-let deliver = async (_message: DeliveryMessage): Promise<DeliveryOutcome> => ({ outcome: "rejected", retryable: true, error: "QQ bot is starting" });
-// A reply that arrives during startup waits for it (a throw would count as a module failure).
-let started!: () => void;
-const startup = new Promise<void>(resolve => { started = resolve; });
-let reply = async (item: QqReplyItem): Promise<string> => { await startup; return reply(item); };
+let unavailableDelivery: DeliveryOutcome = { outcome: "rejected", retryable: true, error: "QQ bot is starting" };
+const { promise: startup, resolve: started } = Promise.withResolvers<void>();
+async function reply(item: QqReplyItem) {
+  await startup;
+  return runtime ? runtime.reply(item) : "unconfigured";
+}
 on("tool", async event => {
   const args = event.args as Args;
   if (event.id === "before-agent-start") {
@@ -62,16 +62,17 @@ on("tool", async event => {
   }
   if (event.id === 'follow-up-status') {
     if (event.caller?.kind !== 'module' || event.caller.moduleId !== chrona.dependencies.notify) throw new ModelError('forbidden', 'Follow-up status requires Notify');
-    const coverage = intakeCoverage();
+    const coverage = runtime?.intakeCoverage() ?? null;
     await inbound;
-    const current = intakeCoverage();
+    const current = runtime?.intakeCoverage();
     return { result: await conversations.followUpStatus(String(args.key), current?.from === coverage?.from ? coverage : null, intakeGapAt) };
   }
   if (event.id === "deliver") {
     if (event.caller?.kind !== "module" || event.caller.moduleId !== chrona.dependencies.notify) throw new ModelError("forbidden", "QQ outbox delivery requires Notify");
     const invalid = validateQqFormat(args.format);
     if (invalid) return { result: invalid };
-    return { result: await deliver({ idempotencyKey: String(args.key), format: args.format as DeliveryMessage["format"], title: String(args.title), body: String(args.body), link: typeof args.link === "string" ? args.link : null, recipient: typeof args.recipient === "string" ? args.recipient : null,
+    if (!runtime) return { result: unavailableDelivery };
+    return { result: await runtime.deliver({ idempotencyKey: String(args.key), format: args.format as DeliveryMessage["format"], title: String(args.title), body: String(args.body), link: typeof args.link === "string" ? args.link : null, recipient: typeof args.recipient === "string" ? args.recipient : null,
       ...(typeof args.binding === "string" ? { binding: args.binding } : {}),
       ...(typeof args.followUpSession === "string" ? { followUpKey: typeof args.followUpKey === "string" ? args.followUpKey : undefined, followUpSession: args.followUpSession, followUpHours: Number(args.followUpHours) } : {}),
       ...(typeof args.approval === "string" ? { approval: { id: args.approval, scoped: args.scoped === true } } : {}) }) };
@@ -92,7 +93,7 @@ let channelBinding: string | undefined;
 on("register", async ({ params }) => {
   const config = parseSettings(params);
   const secret = config.enabled ? await readKernelSecret() : undefined;
-    if (runtime && config.appId === current.appId && config.publicUrl === current.publicUrl && secret === currentSecret) {
+  if (runtime && config.appId === runtime.appId && config.publicUrl === runtime.publicUrl && secret === currentSecret) {
     await reportReady(Boolean(channelReady), channelBinding);
   } else {
     await reconcileRuntime(config, secret);
@@ -110,14 +111,13 @@ async function reportReady(ready: boolean, binding?: string) {
     if (!recipientId) return false;
     const mount = (tool: string) => applicationCall<{ callbackId: string }>('module-callback.mount', { recipientId, tool });
     const [delivery, status] = await Promise.all([mount('deliver'), mount('follow-up-status')]);
-    const reply = await chrona.call({ moduleId: recipientId, tool: "channel" }, { callbackId: delivery.callbackId, statusCallbackId: status.callbackId, channel: "chrona_qqbot", tool: "deliver", ready, at, approvalCapable: true, followUpCapable: true, ...(binding ? { binding, requestAccess: true } : {}) });
+    const reply = await chrona.call({ moduleId: recipientId, tool: "channel" }, { callbackId: delivery.callbackId, statusCallbackId: status.callbackId, channel: DEDICATED_CHANNEL, tool: "deliver", ready, at, approvalCapable: true, followUpCapable: true, ...(binding ? { binding, requestAccess: true } : {}) });
     if (reply && typeof reply === "object" && "error" in reply) throw new Error("Channel registration rejected");
     return true;
   } catch { log("qq.channel_report_failed"); return false; }
 }
-let conversationBinding = async (): Promise<QqBinding | null> => null;
 const dataDir = storage.resource("gateway", "tree");
-const conversations = createChatConversations({ dataDir, call: applicationCall, binding: () => conversationBinding(), deliver: item => reply(item),
+const conversations = createChatConversations({ dataDir, call: applicationCall, binding: async () => runtime ? runtime.binding() : null, deliver: reply,
   authorizeFollowUpReply: async (key, pursuitId, session) => followUpAllowed(key, `mind-follow-up:${pursuitId}`, session, true) });
 async function followUpAllowed(deliveryKey: string, key: string, session: string, reply: boolean) {
   const mind = await applicationCall<{ allowed?: boolean }>('mind.follow-up-authorized', { key, session, reply });
@@ -145,9 +145,21 @@ function wakePoll(delay = 0) {
 onDisconnect(() => { disconnected = true; clearTimeout(pollTimer); void runtime?.stop(); });
 void startup.then(() => wakePoll());
 type QqSettings = { enabled: boolean; appId: string; publicUrl: string; role?: string };
-let current: QqSettings = { enabled: false, appId: "", publicUrl: "" };
 let currentSecret: string | undefined;
-let runtime: { stop: () => Promise<void>; status: ReturnType<typeof createQqGateway>["status"]; binding: () => Promise<QqBinding | null> } | undefined;
+let runtime: {
+  appId: string;
+  publicUrl: string;
+  stop(): Promise<void>;
+  status: ReturnType<typeof createQqGateway>["status"];
+  binding(): Promise<QqBinding | null>;
+  intakeCoverage(): { from: string; through: string } | null;
+  deliver(message: DeliveryMessage): Promise<DeliveryOutcome>;
+  reply(item: QqReplyItem): Promise<string>;
+} | undefined;
+
+function ownerHash(binding: QqBinding) {
+  return createHash("sha256").update(`${DEDICATED_PLATFORM}:${binding.openid}`).digest("hex").slice(0, 12);
+}
 
 async function readKernelSecret() {
   try { return (await chrona.secret({ name: "qq_bot" })).value.clientSecret || undefined; }
@@ -178,7 +190,7 @@ async function settings(args: Record<string, unknown>, values: QqSettings) {
   const secret = await readKernelSecret();
   const binding = await runtime?.binding();
   const status = runtime?.status();
-  const owner = binding && createHash("sha256").update(`${DEDICATED_PLATFORM}:${binding.openid}`).digest("hex").slice(0, 12);
+  const owner = binding && ownerHash(binding);
   return {
     version: 1, values, managedCredentials: ["qq_bot"],
     banners: [{ tone: status?.state === "ready" ? "success" : "info", text: status ? `QQ gateway: ${status.state}${status.lastCloseCode ? ` (${status.lastCloseCode})` : ""}` : "QQ gateway is not running." },
@@ -197,28 +209,24 @@ async function settings(args: Record<string, unknown>, values: QqSettings) {
 async function reconcileRuntime(configuration: QqSettings, secret: string | undefined) {
   const previous = runtime;
   runtime = undefined;
-  current = configuration;
   currentSecret = secret;
-  intakeCoverage = () => null;
-  conversationBinding = async () => null;
-  deliver = async () => configuration.enabled && configuration.appId && secret
+  const configured = configuration.enabled && configuration.appId && secret;
+  unavailableDelivery = configured
     ? { outcome: "rejected", retryable: true, error: "QQ gateway is restarting" }
     : { outcome: "rejected", retryable: false, error: "QQ bot is not configured" };
-  reply = async () => "unconfigured";
   if (previous) await previous.stop();
-  if (previous || !configuration.enabled || !configuration.appId || !secret) await reportReady(false);
-  if (!configuration.enabled || !configuration.appId || !secret) return;
+  if (previous || !configured) await reportReady(false);
+  if (!configured) return;
   const appId = configuration.appId;
   const tokens = createQqTokenSource({ appId, readSecret: async () => secret, log });
   const state = createQqBotState(dataDir, appId);
-  conversationBinding = () => state.binding();
   const relay = createRelay({ conversations: { ...conversations, async send(input) {
     try { return await conversations.send(input); } finally { wakePoll(); }
   } }, call: (target, args) => applicationCall(target, args), notify: args => chrona.call({ moduleId: chrona.dependencies["notify"]!, tool: "send" }, args, { mode: "async", key: `final:${String(args.key)}` }),
-    publicUrl: configuration?.publicUrl ?? null, download: downloadQqAttachment });
+    publicUrl: configuration.publicUrl, download: downloadQqAttachment });
   let recipients = new Set<string>(), reportedBinding: string | null | undefined;
   let accepting = true;
-  const delivery = createChronaQqDelivery({ tokens, publicUrl: configuration?.publicUrl ?? null, allowedRecipients: () => recipients });
+  const delivery = createChronaQqDelivery({ tokens, publicUrl: configuration.publicUrl, allowedRecipients: () => recipients });
   async function refreshBinding() {
     const binding = await state.binding();
     recipients = new Set(binding ? [`${DEDICATED_PLATFORM}:${binding.openid}`] : []);
@@ -227,10 +235,15 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
     if (accepting && reportedBinding !== identity && await reportReady(Boolean(binding), identity ?? undefined)) reportedBinding = identity;
     return binding;
   }
-  async function writeStatus() {
+  let statusWrite = Promise.resolve();
+  function writeStatus() {
+    statusWrite = statusWrite.then(persistStatus);
+    return statusWrite;
+  }
+  async function persistStatus() {
     try {
       const binding = await refreshBinding();
-      await state.writeStatus({ updatedAt: new Date().toISOString(), gateway: gateway.status(), token: tokens.status(), bound: Boolean(binding), boundAt: binding?.boundAt ?? null, ownerHash: binding ? createHash("sha256").update(`${DEDICATED_PLATFORM}:${binding.openid}`).digest("hex").slice(0, 12) : null, challengePending: await state.challengePending(new Date()) });
+      await state.writeStatus({ updatedAt: new Date().toISOString(), gateway: gateway.status(), token: tokens.status(), bound: Boolean(binding), boundAt: binding?.boundAt ?? null, ownerHash: binding ? ownerHash(binding) : null, challengePending: await state.challengePending(new Date()) });
     } catch { log("qq.status_write_failed"); }
   }
   const handler = createQqBotHandler({ state, log, resolveApproval: relay.resolveApproval, chat: { send: relay.send },
@@ -245,9 +258,8 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
     },
     // A replacement owner must not receive an old final reply: pin it to its sender.
     enqueueFinal: (binding: QqBinding, key, text, sessionId, format) => relay.enqueueFinal(key, text, `${DEDICATED_PLATFORM}:${binding.openid}`, sessionId, format).then(() => {}),
-    onBound: async () => { await writeStatus(); },
+    onBound: writeStatus,
   });
-  reply = item => handler.deliverReply({ ...item, text: relay.replyText(item) });
   const gateway = createQqGateway({ appId, tokens, log,
     onMessage: message => {
       const receivedAt = new Date().toISOString();
@@ -262,12 +274,12 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
       log("qq.approval_click", { result: decision && binding?.openid === interaction.openid ? await relay.resolveApproval(binding, decision).catch(() => "failed") : "ignored" });
     }).catch(() => log("qq.interaction_failed")); },
   });
-  intakeCoverage = () => {
+  function intakeCoverage() {
     const { state, readyAt } = gateway.status();
     if (state !== 'ready' || !readyAt || intakeGapAt && intakeGapAt >= readyAt) return null;
     return { from: readyAt, through: new Date(Date.now() - 1).toISOString() };
-  };
-  deliver = async message => {
+  }
+  async function deliver(message: DeliveryMessage): Promise<DeliveryOutcome> {
     const binding = await refreshBinding();
     if (message.binding && (!binding || approvalBinding(binding) !== message.binding)) {
       return { outcome: 'rejected', retryable: false, error: 'QQ account binding changed before delivery' };
@@ -290,17 +302,20 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
       await (final ? relay.setExternalId(final[2]!, externalId) : relay.recordDelivered([message.title, message.body].filter(Boolean).join("\n\n"), externalId, binding)).catch(() => log("qq.receipt_store_failed"));
     }
     return result;
-  };
+  }
   await refreshBinding();
   gateway.start();
-  let statusWrite = Promise.resolve();
-  const timer = setInterval(() => { statusWrite = statusWrite.then(writeStatus); }, 30_000);
-  runtime = { status: gateway.status, binding: () => state.binding(), stop: async () => {
-    accepting = false;
-    clearInterval(timer);
-    await gateway.stop();
-    await Promise.allSettled([inbound, statusWrite, handler.drain()]);
-    handler.stop();
-  } };
+  const timer = setInterval(writeStatus, 30_000);
+  runtime = {
+    appId, publicUrl: configuration.publicUrl, status: gateway.status, binding: state.binding, intakeCoverage, deliver,
+    reply: item => handler.deliverReply({ ...item, text: relay.replyText(item) }),
+    async stop() {
+      accepting = false;
+      clearInterval(timer);
+      await gateway.stop();
+      await Promise.allSettled([inbound, statusWrite, handler.drain()]);
+      handler.stop();
+    },
+  };
   await writeStatus();
 }

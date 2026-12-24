@@ -267,12 +267,14 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
     holdCredential = true;
     runtime = await start();
     const registering = register();
+    await credentialRead.promise;
+    const pendingReply = sendTool("reply", { workspace: "foreign-workspace", message: "startup", text: "Startup" }, notify);
     try {
-      await credentialRead.promise;
       expect(await sendTool("deliver", { key: "startup", title: "Startup", body: "Startup" }, notify))
         .toEqual({ outcome: "rejected", retryable: true, error: "QQ bot is starting" });
     } finally { holdCredential = false; allowCredential.resolve(); }
     await registering;
+    expect(await pendingReply).toEqual({ delivered: "unbound" });
     expect(await sendTool("settings", { action: "read" })).toMatchObject({ values: config });
     expect(await hook()).toEqual({ system: `${qqContext}\n\n${config.role}` });
     const restarted = await until("QQ Identify after process restart", () => qq.frames[2]?.find(frame => frame.op === 2) && qq.connections[2]);

@@ -92,7 +92,6 @@ test.each([
     { ...RUNTIME_ACCESS, execution: { actor: 'fixture', runRef: 'understand' } }, refs).value!;
     const directory = testDirectory('qq', 'qq-id');
     directory.modules.push({ id: 'mind-id', name: 'mind', activeHash: 'h', status: 'active' });
-    directory.tools.push({ target: 'qq.follow-up-status', moduleId: 'qq-id', inputSchema: {} });
     const mind = { kind: 'module', module: 'mind', moduleId: 'mind-id', hash: 'h' } as const;
     const qqCaller = { kind: 'module', module: 'qq', moduleId: 'qq-id', hash: 'h' } as const;
     let transportSends = 0;
@@ -101,9 +100,9 @@ test.each([
     await expect(qq.deliverFollowUp(recoverable, async () => ({ outcome: 'rejected', retryable: false, error: 'Platform reject' }), async () => true)).resolves.toMatchObject({ outcome: 'rejected', error: 'Platform reject' });
     const notify = createNotify({ store: notifyStore, publicUrl: null,
       authorizeFollowUp: async (_module, key, id) => service.followUpRoute(key, id)?.sourceModuleId === 'qq-id',
-      listModules: async () => directory.modules, describeTools: async () => directory.tools,
-      call: async (target, args) => {
-        expect(target).toBe('qq.deliver');
+      listModules: async () => directory.modules,
+      enqueue: async (callbackId, args) => {
+        expect(callbackId).toBe('qq-mounted');
         const text = `${args.title}\n\n${args.body}`;
         const result = await qq.deliverFollowUp({ key: String(args.key), session: String(args.followUpSession), text, owner: binding, waitHours: 24, pursuitId: pursuit.id }, async () => {
           expect(service.followUpRoute(String(args.followUpKey), String(args.followUpSession))?.sourceModuleId).toBe('qq-id');
@@ -113,7 +112,7 @@ test.each([
         return { callId: 'delivery', status: 'succeeded', output: result };
       }, status: async () => { throw Error('Unexpected status read'); } });
     await notify.refresh();
-    notify.handle('channel', { channel: 'qq', tool: 'deliver', ready: true, followUpCapable: true, binding: 'fixture', at }, qqCaller, now);
+    notify.handle('channel', { channel: 'qq', tool: 'deliver', callbackId: 'qq-mounted', statusCallbackId: 'qq-status', ready: true, followUpCapable: true, binding: 'fixture', at }, qqCaller, now);
     const routingOwner = { kind: 'owner', via: null } as const;
     const { channels } = notify.handle('routing', {}, routingOwner, now) as { channels: { receiveRevision: string }[] };
     notify.handle('routing', { receiveChannel: 'qq', allowReceiving: true, receiveRevision: channels[0]!.receiveRevision }, routingOwner, now);
