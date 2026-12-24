@@ -21,7 +21,15 @@ export function approvalBinding(binding: QqBinding) {
 /** `call` is sync (resolves to the tool's result); `notify` is an async call to notify.send. */
 /** What the QQ module asks notify.send for: a final reply to the bound owner. */
 export type FinalNotice = { key: string; level: "now"; title: string; body: string; recipient: string; responds: true; session?: string };
-export function createRelay({ call, notify, publicUrl, download, conversations }: { conversations?: Pick<ChatConversations, "send" | "newSession" | "externalId" | "record" | "attach"> & { file?: (messageId: string, ref: string) => Promise<{ base64: string; mime: string }> }; call: Call; notify: (args: FinalNotice) => Promise<unknown>; publicUrl: string | null; download: Download }) {
+export function createRelay({ call, notify, publicUrl, download, conversations }: {
+  conversations?: Pick<ChatConversations, "send" | "newSession" | "externalId" | "record" | "attach"> & {
+    file?: (messageId: string, ref: string) => Promise<{ base64: string; mime: string }>;
+  };
+  call: Call;
+  notify: (args: FinalNotice) => Promise<unknown>;
+  publicUrl: string | null;
+  download: Download;
+}) {
   function app() { if (!conversations) throw new Error("QQ conversation application is unavailable"); return conversations; }
   const send: QqChatPort["send"] = async input => {
     // `/new` clears the current private-message route.

@@ -45,7 +45,6 @@ export function createQqTokenSource({ appId, readSecret, fetch = globalThis.fetc
       return inflight;
     },
     invalidate() { token = null; expiresAt = 0; },
-    status() { return { hasToken: token !== null, expiresAt: token ? new Date(expiresAt).toISOString() : null }; },
   };
 }
 export type QqTokenSource = ReturnType<typeof createQqTokenSource>;

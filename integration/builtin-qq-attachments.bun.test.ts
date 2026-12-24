@@ -30,7 +30,7 @@ test("download checks MIME, status, declared and streaming byte limits", async (
   await expect(downloadQqAttachment(attachment, async () => new Response(new Uint8Array(20 * 1024 * 1024 + 1), { headers: { "content-type": "image/png" } }))).rejects.toThrow("size limit");
 });
 test("rich media upload uses bytes and does not send proactively; unsupported upload falls back", async () => {
-  const tokens = { get: async () => "fake", invalidate() {}, status: () => ({ hasToken: true, expiresAt: null }) };
+  const tokens = { get: async () => "fake", invalidate() {} };
   const file = await uploadQqImage({ tokens, openid: "owner", bytes: new Uint8Array([1]), fetch: async (_url, init) => {
     expect(JSON.parse(String(init?.body))).toEqual({ file_type: 1, file_data: "AQ==", srv_send_msg: false });
     return Response.json({ file_info: "uploaded" });

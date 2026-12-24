@@ -4,7 +4,7 @@ import { sendQqC2c, qqButtons, type QqTokenSource } from "./official";
 import { createChronaQqDelivery, escapeQqTitle, markdownAppLink, type DeliveryMessage } from "./bot";
 
 let gets = 0, invalidations = 0;
-const tokens = { get: async () => { gets++; return "offline-token"; }, invalidate: () => { invalidations++; }, status: () => ({ hasToken: true, expiresAt: null }) } as QqTokenSource;
+const tokens: QqTokenSource = { get: async () => { gets++; return "offline-token"; }, invalidate: () => { invalidations++; } };
 const keyboard = qqButtons("test", [{ id: "ok", label: "ok", visited: "done", data: "ok" }]);
 const payloads: any[] = [];
 let replies: (Response | Error)[] = [];

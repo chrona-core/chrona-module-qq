@@ -85,7 +85,12 @@ await assert.rejects(downloadQqAttachment({ url: "https://evil.invalid/image", n
 
 // The real entry's deliver handler -> bot -> official transport, with all network stubbed in the child.
 await mkdir(data, { recursive: true });
-const mod = await startModule("offline-harness.ts", { stubs: { "module-callback.mount": args => ({ callbackId: `mounted-${args.tool}` }), "secrets.get": () => ({ value: { clientSecret: "fake-next-secret" } }) } });
+let registrationAttempts = 0;
+const mod = await startModule("offline-harness.ts", { stubs: {
+  "module-callback.mount": args => ({ callbackId: `mounted-${args.tool}` }),
+  "secrets.get": () => ({ value: { clientSecret: "fake-next-secret" } }),
+  "notify.channel": () => ++registrationAttempts === 1 ? { error: "Unavailable" } : { registered: true },
+} });
 try {
   let params = { enabled: true, appId, publicUrl: "", role: "" };
   const register = async () => {
@@ -94,9 +99,12 @@ try {
     assert.equal(response.error, undefined);
   };
   await register();
+  assert.equal(registrationAttempts, 1);
+  assert.equal(await Bun.file(join(data, "status.json")).exists(), false);
   const deliver = async (key: string, extra: Record<string, unknown> = {}) => mod.send({ trigger: { kind: "tool", id: "deliver", firedAt: now.toISOString(), args: { key, title: "Title", body: "**markdown**", recipient: `chrona_qq:${binding.openid}`, ...extra }, caller: { kind: "module", module: "notify", moduleId: "notify", hash: "h" } }, now: now.toISOString(), params: {} });
   assert.equal((await deliver("explicit", { format: "markdown" })).result?.result.outcome, "accepted");
   assert.equal((await deliver("default")).result?.result.outcome, "accepted");
+  assert.equal(registrationAttempts, 2);
   for (const format of [null, "html", 3]) {
     const invalid = (await deliver("bad", { format })).result?.result;
     assert.equal(invalid.outcome, "rejected"); assert.match(invalid.error, /^invalid:/);

@@ -19,8 +19,7 @@ test("binding challenges are AppID-scoped, expire at the deadline and have a sin
   const expired = await state.createChallenge({ workspaceId, ttlMinutes: 0, now });
   const deadline = new Date(expired.expiresAt);
   expect(deadline.getTime() - now.getTime()).toBe(60_000);
-  expect(await state.challengePending(new Date(deadline.getTime() - 1))).toBe(true);
-  expect(await state.challengePending(deadline)).toBe(false);
+  expect(await state.redeem("owner-a", "wrong", new Date(deadline.getTime() - 1))).toEqual({ ok: false, reason: "wrong_code" });
   expect(await state.redeem("owner-a", expired.code, deadline)).toEqual({ ok: false, reason: "expired" });
   const challenge = await state.createChallenge({ workspaceId, ttlMinutes: 61, now });
   expect(Date.parse(challenge.expiresAt) - now.getTime()).toBe(3_600_000);

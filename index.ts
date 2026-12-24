@@ -72,10 +72,22 @@ on("tool", async event => {
     const invalid = validateQqFormat(args.format);
     if (invalid) return { result: invalid };
     if (!runtime) return { result: unavailableDelivery };
-    return { result: await runtime.deliver({ idempotencyKey: String(args.key), format: args.format as DeliveryMessage["format"], title: String(args.title), body: String(args.body), link: typeof args.link === "string" ? args.link : null, recipient: typeof args.recipient === "string" ? args.recipient : null,
+    const result = await runtime.deliver({
+      idempotencyKey: String(args.key),
+      format: args.format as DeliveryMessage["format"],
+      title: String(args.title),
+      body: String(args.body),
+      link: typeof args.link === "string" ? args.link : null,
+      recipient: typeof args.recipient === "string" ? args.recipient : null,
       ...(typeof args.binding === "string" ? { binding: args.binding } : {}),
-      ...(typeof args.followUpSession === "string" ? { followUpKey: typeof args.followUpKey === "string" ? args.followUpKey : undefined, followUpSession: args.followUpSession, followUpHours: Number(args.followUpHours) } : {}),
-      ...(typeof args.approval === "string" ? { approval: { id: args.approval, scoped: args.scoped === true } } : {}) }) };
+      ...(typeof args.followUpSession === "string" ? {
+        followUpKey: typeof args.followUpKey === "string" ? args.followUpKey : undefined,
+        followUpSession: args.followUpSession,
+        followUpHours: Number(args.followUpHours),
+      } : {}),
+      ...(typeof args.approval === "string" ? { approval: { id: args.approval, scoped: args.scoped === true } } : {}),
+    });
+    return { result };
   }
   if (event.id === "reply") {
     const invalid = validateQqFormat(args.format);
@@ -111,7 +123,17 @@ async function reportReady(ready: boolean, binding?: string) {
     if (!recipientId) return false;
     const mount = (tool: string) => applicationCall<{ callbackId: string }>('module-callback.mount', { recipientId, tool });
     const [delivery, status] = await Promise.all([mount('deliver'), mount('follow-up-status')]);
-    const reply = await chrona.call({ moduleId: recipientId, tool: "channel" }, { callbackId: delivery.callbackId, statusCallbackId: status.callbackId, channel: DEDICATED_CHANNEL, tool: "deliver", ready, at, approvalCapable: true, followUpCapable: true, ...(binding ? { binding, requestAccess: true } : {}) });
+    const reply = await chrona.call({ moduleId: recipientId, tool: "channel" }, {
+      callbackId: delivery.callbackId,
+      statusCallbackId: status.callbackId,
+      channel: DEDICATED_CHANNEL,
+      tool: "deliver",
+      ready,
+      at,
+      approvalCapable: true,
+      followUpCapable: true,
+      ...(binding ? { binding, requestAccess: true } : {}),
+    });
     if (reply && typeof reply === "object" && "error" in reply) throw new Error("Channel registration rejected");
     return true;
   } catch { log("qq.channel_report_failed"); return false; }
@@ -227,24 +249,13 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
   let recipients = new Set<string>(), reportedBinding: string | null | undefined;
   let accepting = true;
   const delivery = createChronaQqDelivery({ tokens, publicUrl: configuration.publicUrl, allowedRecipients: () => recipients });
-  async function refreshBinding() {
-    const binding = await state.binding();
+  async function refreshBinding(bound?: QqBinding) {
+    const binding = bound ?? await state.binding();
     recipients = new Set(binding ? [`${DEDICATED_PLATFORM}:${binding.openid}`] : []);
-    // A failed report is repeated on the next status refresh.
+    // Only a successful report suppresses retries on the next binding refresh.
     const identity = binding ? approvalBinding(binding) : null;
     if (accepting && reportedBinding !== identity && await reportReady(Boolean(binding), identity ?? undefined)) reportedBinding = identity;
     return binding;
-  }
-  let statusWrite = Promise.resolve();
-  function writeStatus() {
-    statusWrite = statusWrite.then(persistStatus);
-    return statusWrite;
-  }
-  async function persistStatus() {
-    try {
-      const binding = await refreshBinding();
-      await state.writeStatus({ updatedAt: new Date().toISOString(), gateway: gateway.status(), token: tokens.status(), bound: Boolean(binding), boundAt: binding?.boundAt ?? null, ownerHash: binding ? ownerHash(binding) : null, challengePending: await state.challengePending(new Date()) });
-    } catch { log("qq.status_write_failed"); }
   }
   const handler = createQqBotHandler({ state, log, resolveApproval: relay.resolveApproval, chat: { send: relay.send },
     reply: async (openid, messageId, text, msgSeq, item, format) => {
@@ -258,12 +269,12 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
     },
     // A replacement owner must not receive an old final reply: pin it to its sender.
     enqueueFinal: (binding: QqBinding, key, text, sessionId, format) => relay.enqueueFinal(key, text, `${DEDICATED_PLATFORM}:${binding.openid}`, sessionId, format).then(() => {}),
-    onBound: writeStatus,
+    onBound: async binding => { await refreshBinding(binding); },
   });
   const gateway = createQqGateway({ appId, tokens, log,
     onMessage: message => {
       const receivedAt = new Date().toISOString();
-      inbound = inbound.then(async () => { await handler.onMessage({ ...message, receivedAt }); await writeStatus(); }).catch(error => {
+      inbound = inbound.then(() => handler.onMessage({ ...message, receivedAt })).catch(error => {
         log('qq.inbound_failed', { error: String(error) });
       });
     },
@@ -305,7 +316,10 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
   }
   await refreshBinding();
   gateway.start();
-  const timer = setInterval(writeStatus, 30_000);
+  let refreshing: Promise<unknown> | undefined;
+  const timer = setInterval(() => {
+    refreshing ??= refreshBinding().catch(() => log("qq.binding_refresh_failed")).finally(() => { refreshing = undefined; });
+  }, 30_000);
   runtime = {
     appId, publicUrl: configuration.publicUrl, status: gateway.status, binding: state.binding, intakeCoverage, deliver,
     reply: item => handler.deliverReply({ ...item, text: relay.replyText(item) }),
@@ -313,9 +327,8 @@ async function reconcileRuntime(configuration: QqSettings, secret: string | unde
       accepting = false;
       clearInterval(timer);
       await gateway.stop();
-      await Promise.allSettled([inbound, statusWrite, handler.drain()]);
+      await Promise.allSettled([inbound, refreshing, handler.drain()]);
       handler.stop();
     },
   };
-  await writeStatus();
 }

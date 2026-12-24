@@ -68,10 +68,8 @@ export function createQqBotState(dir: string, appId: string) {
       await writeJson(file("binding.json"), next);
       return { ok: true, binding: next };
     }); },
-    async challengePending(at: Date) { await ready; const c = await readJson<Challenge>(file("challenge.json")); return Boolean(c && c.appId === appId && c.attemptsLeft > 0 && Date.parse(c.expiresAt) > at.getTime()); },
     async loadSeen() { await ready; return (await readJson<{ id: string; at: number }[]>(file("seen.json"))) ?? []; },
     async saveSeen(rows: { id: string; at: number }[]) { await writeJson(file("seen.json"), rows); },
-    async writeStatus(status: unknown) { await ready; await writeJson(file("status.json"), status); },
   };
 }
 export type QqBotState = ReturnType<typeof createQqBotState>;
