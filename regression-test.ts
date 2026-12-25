@@ -104,7 +104,7 @@ const start = () => startModule("offline-harness.ts", { stubs: {
 } });
 let mod = await start();
 try {
-  let params = { enabled: true, appId, publicUrl: "", role: "" };
+  let params = { gatewayEnabled: true, appId, publicUrl: "", role: "" };
   const time = now.toISOString();
   const register = (settings = params) => mod.send({ trigger: { kind: "register", id: "register", firedAt: time }, now: time, params: settings });
   assert.match((await register({ ...params, appId: "bad" })).error!, /AppID/);
@@ -158,7 +158,7 @@ try {
     return reply.result!.result;
   };
   assert.deepEqual((await setting({ action: "read" })).values, params);
-  const next = { enabled: true, appId: "654321", publicUrl: "https://chrona.example", role: "" };
+  const next = { gatewayEnabled: true, appId: "654321", publicUrl: "https://chrona.example", role: "" };
   assert.equal((await setting({ action: "validate", input: { action: "write", values: next } })).ok, true);
   await mod.stop();
   params = next;
@@ -169,7 +169,7 @@ try {
   assert.match(switched.banners[1].text, /not bound/);
   assert.equal(JSON.stringify(switched).includes("fake-next-secret"), false);
   await mod.stop();
-  params = { ...next, enabled: false };
+  params = { ...next, gatewayEnabled: false };
   mod = await start();
   assert.equal((await register()).error, undefined);
   assert.equal(mod.calls.some(call => call.params.target === "secrets.get"), false);

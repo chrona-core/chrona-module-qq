@@ -116,7 +116,7 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
   store.version = "chat-test";
   const credentialRead = Promise.withResolvers<void>(), allowCredential = Promise.withResolvers<void>();
   let holdCredential = false, kernelCredential = true;
-  let params = { enabled: true, appId, publicUrl: "", role: "" };
+  let params = { gatewayEnabled: true, appId, publicUrl: "", role: "" };
   const start = () => startModule(join(import.meta.dir, "loopback-qq-harness.ts"), { stubs: {
     "secrets.get": async () => {
       if (holdCredential) { credentialRead.resolve(); await allowCredential.promise; }
@@ -174,9 +174,12 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
     await expect(sendTool("observation-points", {}, notify)).rejects.toThrow("Author is required");
     await expect(sendTool("observation-points", {}, owner)).rejects.toThrow("Author is required");
     const initialSettings = await sendTool("settings", { action: "read" });
-    expect(initialSettings).toMatchObject({ version: 1, values: { appId, enabled: true, publicUrl: "", role: "" }, managedCredentials: ["qq_bot"],
+    expect(initialSettings).toMatchObject({ version: 1, values: { appId, gatewayEnabled: true, publicUrl: "", role: "" }, managedCredentials: ["qq_bot"],
       banners: [expect.objectContaining({ text: expect.stringContaining("QQ gateway:") }), expect.objectContaining({ text: expect.stringContaining("bound on") })],
-      sections: [{ fields: expect.arrayContaining([{ key: "clientSecret", kind: "secret", secretName: "qq_bot", secretField: "clientSecret", configured: true, label: "AppSecret" }]) }] });
+      sections: [{ fields: expect.arrayContaining([
+        { key: "gatewayEnabled", kind: "boolean", label: "Enable QQ gateway" },
+        { key: "clientSecret", kind: "secret", secretName: "qq_bot", secretField: "clientSecret", configured: true, label: "AppSecret" },
+      ]) }] });
     expect(JSON.stringify(initialSettings)).not.toContain("loopback-secret");
     expect(registrations).toHaveLength(0);
     await register();
@@ -185,7 +188,7 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
     await expect(sendTool("settings", { action: "validate", input: { action: "write", values: params } }))
       .rejects.toThrow("Save the QQ AppSecret before enabling the gateway");
     kernelCredential = true;
-    expect(await sendTool("settings", { action: "read" })).toMatchObject({ values: { appId, enabled: true } });
+    expect(await sendTool("settings", { action: "read" })).toMatchObject({ values: { appId, gatewayEnabled: true } });
     expect(await sendTool("deliver", { key: "stale", title: "stale", body: "stale", binding: "retired-binding" }, notify))
       .toEqual({ outcome: "rejected", retryable: false, error: "QQ account binding changed before delivery" });
     expect(qq.posts).toHaveLength(0);
@@ -194,11 +197,13 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
     const hook = (args = turn, caller: unknown = kernel) => sendTool("before-agent-start", args, caller);
     const qqContext = "This is a private QQ bot conversation. Your reply is delivered to the bound QQ owner.";
     expect(await hook()).toEqual({ system: qqContext });
-    const config = { enabled: true, appId, publicUrl: "", role: "角".repeat(3000) };
+    const legacy = { enabled: true, appId, publicUrl: "", role: "" };
+    await expect(sendTool("settings", { action: "validate", input: { action: "write", values: legacy } })).rejects.toThrow("Invalid QQ settings");
+    const config = { gatewayEnabled: true, appId, publicUrl: "", role: "角".repeat(3000) };
     for (const [patch, error] of [
       [{ appId: "letters" }, "QQ AppID must contain 5–20 digits"],
       [{ publicUrl: "ftp://example.invalid" }, "Invalid public URL"],
-      [{ enabled: "yes" }, "Invalid QQ settings"],
+      [{ gatewayEnabled: "yes" }, "Invalid QQ settings"],
       [{ role: "角".repeat(3001) }, "QQ role prompt must be at most 3000 characters"],
     ] as const) {
       const values = { ...config, ...patch };
@@ -464,7 +469,7 @@ test("[QQ-001] [QQ-007] [QQ-008] [QQ-010] [QQ-013] [QQ-014] [QQ-015] [QQ-016] [Q
     expect(await sendTool("quote", { marker }, chat, markerRun)).toEqual(unavailable);
 
     const postsBeforeDisable = qq.posts.length;
-    const disabled = { ...config, enabled: false, publicUrl: "https://example.invalid/chrona" };
+    const disabled = { ...config, gatewayEnabled: false, publicUrl: "https://example.invalid/chrona" };
     await runtime.stop();
     params = disabled;
     runtime = await start();

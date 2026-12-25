@@ -169,7 +169,7 @@ function wakePoll(delay = 0) {
   }, delay);
 }
 onDisconnect(() => { disconnected = true; clearTimeout(pollTimer); void runtime?.stop(); });
-type QqSettings = { enabled: boolean; appId: string; publicUrl: string; role?: string };
+type QqSettings = { gatewayEnabled: boolean; appId: string; publicUrl: string; role?: string };
 let currentSecret: string | undefined;
 let runtime: {
   stop(): Promise<void>;
@@ -193,20 +193,20 @@ async function readKernelSecret() {
 }
 function parseSettings(raw: unknown): QqSettings {
   const values = raw as Partial<QqSettings> | undefined;
-  if (!values || typeof values.enabled !== "boolean" || typeof values.appId !== "string" || typeof values.publicUrl !== "string") throw new ModelError("invalid", "Invalid QQ settings");
+  if (!values || typeof values.gatewayEnabled !== "boolean" || typeof values.appId !== "string" || typeof values.publicUrl !== "string") throw new ModelError("invalid", "Invalid QQ settings");
   const appId = values.appId.trim(), publicUrl = values.publicUrl.trim();
-  if ((values.enabled || appId) && !/^\d{5,20}$/.test(appId)) throw new ModelError("invalid", "QQ AppID must contain 5–20 digits");
+  if ((values.gatewayEnabled || appId) && !/^\d{5,20}$/.test(appId)) throw new ModelError("invalid", "QQ AppID must contain 5–20 digits");
   const parsed = URL.parse(publicUrl);
   if (publicUrl && (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash)) throw new ModelError("invalid", "Invalid public URL");
   if (values.role !== undefined && (typeof values.role !== "string" || values.role.length > 3000)) throw new ModelError("invalid", "QQ role prompt must be at most 3000 characters");
-  return { enabled: values.enabled, appId, publicUrl, role: values.role ?? "" };
+  return { gatewayEnabled: values.gatewayEnabled, appId, publicUrl, role: values.role ?? "" };
 }
 async function settings(args: Record<string, unknown>, values: QqSettings) {
   if (args.action === "validate") {
     const input = args.input as Record<string, unknown> | undefined;
     if (input?.action !== "write") throw new ModelError("invalid", "Invalid QQ settings action");
     const candidate = parseSettings(input.values);
-    if (candidate.enabled && !await readKernelSecret()) throw new ModelError("invalid", "Save the QQ AppSecret before enabling the gateway");
+    if (candidate.gatewayEnabled && !await readKernelSecret()) throw new ModelError("invalid", "Save the QQ AppSecret before enabling the gateway");
     return { ok: true, message: "" };
   }
   if (args.action !== "read") throw new ModelError("invalid", "Invalid QQ settings action");
@@ -218,9 +218,9 @@ async function settings(args: Record<string, unknown>, values: QqSettings) {
     version: 1, values, managedCredentials: ["qq_bot"],
     banners: [{ tone: status?.state === "ready" ? "success" : "info", text: status ? `QQ gateway: ${status.state}${status.lastCloseCode ? ` (${status.lastCloseCode})` : ""}` : "QQ gateway is not running." },
       { tone: "info", text: binding ? `Owner ${owner} bound on ${binding.boundAt}.` : "Owner is not bound. Generate a binding code with the QQ binding command and send it to the bot." },
-      ...(values.enabled && secret !== currentSecret ? [{ tone: "warning", text: "Restart the gateway to apply the changed QQ credential." }] : [])],
+      ...(values.gatewayEnabled && secret !== currentSecret ? [{ tone: "warning", text: "Restart the gateway to apply the changed QQ credential." }] : [])],
     sections: [{ id: "qq-connection", title: "QQ bot connection", validate: true, fields: [
-      { key: "enabled", kind: "boolean", label: "Enable QQ gateway" },
+      { key: "gatewayEnabled", kind: "boolean", label: "Enable QQ gateway" },
       { key: "appId", kind: "string", label: "AppID", monospace: true },
       { key: "clientSecret", kind: "secret", label: "AppSecret", secretName: "qq_bot", secretField: "clientSecret", configured: Boolean(secret) },
       { key: "publicUrl", kind: "string", label: "Public URL" },
@@ -231,7 +231,7 @@ async function settings(args: Record<string, unknown>, values: QqSettings) {
 
 async function startRuntime(params: unknown) {
   const configuration = parseSettings(params);
-  const secret = configuration.enabled ? await readKernelSecret() : undefined;
+  const secret = configuration.gatewayEnabled ? await readKernelSecret() : undefined;
   currentSecret = secret;
   if (!secret) {
     unavailableDelivery = { outcome: "rejected", retryable: false, error: "QQ bot is not configured" };

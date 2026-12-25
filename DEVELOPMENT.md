@@ -4,7 +4,9 @@
 
 `chat-conversations.ts` 及会话路由测试属于本应用私有源码，可按本应用需求修改；`applicationCall` 与 `readItems` 由宿主 `chrona` SDK 提供。
 
-在 `settings.config.ts` 中声明网关开关、AppID、公开 URL 和角色提示。保存 `qq_bot.clientSecret` 后可启用网关。进程从首个事件取得生效设置，网关开关、AppID 和公开 URL 变更需重启实例，角色提示在下一轮生效。`settings` 负责读取和校验。`register` 只向已绑定的 Notify 登记渠道，失败交给内核重试。
+平台 `enabled` 只控制 QQ 模块启停。`gatewayEnabled` 单独控制 QQ 网关，默认 `false`；启用模块、填写 AppID 或保存 `qq_bot.clientSecret` 都不会自动开启网关。要连接 QQ，先填写 AppID 并保存凭据，再显式开启网关。网关开关、AppID 和公开 URL 变更需重启实例，角色提示在下一轮生效。Web 通过 `settings` 读取表单、校验拟写入的配置，进程从首个事件取得生效设置。`register` 只向已绑定的 Notify 登记渠道，失败交给内核重试。
+
+升级前手动转换 QQ 配置：保留模块顶层的 `enabled`，将旧 `settings.enabled` 改为业务字段 `gatewayEnabled`，不要从平台开关推断其值。例如 `{ enabled: true, settings: { enabled: false, appId: "12345" } }` 改为 `{ enabled: true, gatewayEnabled: false, appId: "12345" }`。旧网关开关缺省时可继续省略，只有确认要连接时才填 `gatewayEnabled: true`。
 
 绑定维护先停止应用。`bun bind-code.ts` 从标准输入接收 `{ dataDir, appId, workspaceId, ttlMinutes, replace }`，dataDir 指向 `gateway` 数据树。绑定码只保存摘要。
 

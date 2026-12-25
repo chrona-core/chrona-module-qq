@@ -3,6 +3,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { startModule, paths } from "chrona/testing";
 
+// [QQ-001] Starting the module must not opt in to a gateway connection.
+const { settingsSchema } = await Bun.file(join(paths.module, "module.json")).json();
+assert.equal(settingsSchema.gatewayEnabled.schema.default, false);
+assert.equal(settingsSchema.gatewayEnabled.apply, "restart");
+assert.equal(Object.hasOwn(settingsSchema, "enabled"), false);
+
 // [QQ-021] A missing credential leaves the enabled gateway unready without failing registration.
 const registrations: Record<string, unknown>[] = [];
 const module = await startModule("unconfigured-harness.ts", { stubs: {
@@ -11,7 +17,7 @@ const module = await startModule("unconfigured-harness.ts", { stubs: {
 } });
 const now = "2026-10-23T00:00:00Z";
 try {
-  const params = { enabled: true, appId: "12345", publicUrl: "", role: "" };
+  const params = { gatewayEnabled: true, appId: "12345", publicUrl: "", role: "" };
   const register = () => module.send({ trigger: { kind: "register", id: "register", firedAt: now }, now, params });
   assert.equal((await register()).error, "Secret not configured");
   assert.equal(registrations.length, 0);
