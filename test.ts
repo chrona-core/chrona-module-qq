@@ -7,7 +7,7 @@ import { startModule, paths } from "chrona/testing";
 const registrations: Record<string, unknown>[] = [];
 const module = await startModule("unconfigured-harness.ts", { stubs: {
   "module-callback.mount": args => ({ callbackId: `mounted-${args.tool}` }),
-  "notify.channel": (args: Record<string, unknown>) => { registrations.push(args); return { registered: true }; },
+  "notify.channel": (args: Record<string, unknown>) => { registrations.push(args); return { ready: args.ready }; },
 } });
 const now = "2026-10-23T00:00:00Z";
 try {

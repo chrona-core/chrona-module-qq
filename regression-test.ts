@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { startModule } from "chrona/testing";
 import { createQqBotState, createQqBotHandler, createQqPassiveReplies, parseApprovalDecision } from "./bot";
-import { createRelay } from "./relay";
+import { approvalBinding, createRelay } from "./relay";
 import { createChatConversations } from "./chat-conversations";
 import { parseC2cEvent, downloadQqAttachment } from "./official";
 
@@ -85,26 +85,42 @@ await assert.rejects(downloadQqAttachment({ url: "https://evil.invalid/image", n
 
 // The real entry's deliver handler -> bot -> official transport, with all network stubbed in the child.
 await mkdir(data, { recursive: true });
-let registrationAttempts = 0;
-const mod = await startModule("offline-harness.ts", { stubs: {
-  "module-callback.mount": args => ({ callbackId: `mounted-${args.tool}` }),
-  "secrets.get": () => ({ value: { clientSecret: "fake-next-secret" } }),
-  "notify.channel": () => ++registrationAttempts === 1 ? { error: "Unavailable" } : { registered: true },
+// [QQ-021] Only the kernel retries lifecycle registration. A live binding change has its own report.
+const registrations: Record<string, unknown>[] = [];
+let rejectChannel = true, failMount = false, credentialReads = 0;
+const start = () => startModule("offline-harness.ts", { stubs: {
+  "module-callback.mount": args => {
+    if (failMount && args.tool === "deliver") throw new Error("Mount unavailable");
+    return { callbackId: `mounted-${args.tool}` };
+  },
+  "secrets.get": () => { credentialReads++; return { value: { clientSecret: "fake-next-secret" } }; },
+  "notify.channel": args => {
+    registrations.push(args);
+    return rejectChannel ? { error: "unavailable", message: "Channel unavailable" } : { ready: args.ready };
+  },
 } });
+let mod = await start();
 try {
   let params = { enabled: true, appId, publicUrl: "", role: "" };
-  const register = async () => {
-    const time = now.toISOString();
-    const response = await mod.send({ trigger: { kind: "register", id: "register", firedAt: time }, now: time, params });
-    assert.equal(response.error, undefined);
-  };
-  await register();
-  assert.equal(registrationAttempts, 1);
+  const time = now.toISOString();
+  const register = (settings = params) => mod.send({ trigger: { kind: "register", id: "register", firedAt: time }, now: time, params: settings });
+  assert.match((await register({ ...params, appId: "bad" })).error!, /AppID/);
+  assert.equal((await register()).error, "Channel unavailable");
+  assert.equal(registrations.length, 1);
   assert.equal(await Bun.file(join(data, "status.json")).exists(), false);
   const deliver = async (key: string, extra: Record<string, unknown> = {}) => mod.send({ trigger: { kind: "tool", id: "deliver", firedAt: now.toISOString(), args: { key, title: "Title", body: "**markdown**", recipient: `chrona_qq:${binding.openid}`, ...extra }, caller: { kind: "module", module: "notify", moduleId: "notify", hash: "h" } }, now: now.toISOString(), params: {} });
   assert.equal((await deliver("explicit", { format: "markdown" })).result?.result.outcome, "accepted");
   assert.equal((await deliver("default")).result?.result.outcome, "accepted");
-  assert.equal(registrationAttempts, 2);
+  assert.equal(registrations.length, 1);
+  rejectChannel = false;
+  failMount = true;
+  assert.equal((await register()).error, "Mount unavailable");
+  assert.equal(registrations.length, 1);
+  failMount = false;
+  assert.equal((await register()).error, undefined);
+  assert.equal(registrations.length, 2);
+  assert.equal(registrations.at(-1)?.binding, approvalBinding(binding));
+  assert.equal(credentialReads, 1);
   for (const format of [null, "html", 3]) {
     const invalid = (await deliver("bad", { format })).result?.result;
     assert.equal(invalid.outcome, "rejected"); assert.match(invalid.error, /^invalid:/);
@@ -117,6 +133,19 @@ try {
     { owner: binding.openid, boundAt: binding.boundAt, workspace: binding.workspaceId, text: "Title\n\n**markdown**" },
   ]);
   assert.equal(mod.calls.filter((c: { params: { target?: unknown } }) => String(targetName(c.params.target)).startsWith("chat.")).length, 0);
+  const replacement = await state.createChallenge({ workspaceId: binding.workspaceId, replace: true, now });
+  const rebound = await state.redeem("replacement", replacement.code, now);
+  assert.ok(rebound.ok);
+  rejectChannel = true;
+  const stale = () => deliver("stale", { binding: approvalBinding(binding) });
+  assert.equal((await stale()).result?.result.outcome, "rejected");
+  assert.equal(registrations.at(-1)?.binding, approvalBinding(rebound.binding));
+  rejectChannel = false;
+  await stale();
+  await stale();
+  assert.equal(registrations.length, 4);
+  assert.equal(registrations.at(-1)?.binding, approvalBinding(rebound.binding));
+
   const setting = async (args: Record<string, unknown>) => {
     const reply = await mod.send({ trigger: { kind: "tool", id: "settings", firedAt: now.toISOString(), args, caller: { kind: "owner", via: null } }, now: now.toISOString(), params });
     assert.equal(reply.error, undefined);
@@ -125,18 +154,21 @@ try {
   assert.deepEqual((await setting({ action: "read" })).values, params);
   const next = { enabled: true, appId: "654321", publicUrl: "https://chrona.example", role: "" };
   assert.equal((await setting({ action: "validate", input: { action: "write", values: next } })).ok, true);
+  await mod.stop();
   params = next;
-  await register();
+  mod = await start();
+  assert.equal((await register()).error, undefined);
   const switched = await setting({ action: "read" });
   assert.deepEqual(switched.values, next);
   assert.match(switched.banners[1].text, /not bound/);
   assert.equal(JSON.stringify(switched).includes("fake-next-secret"), false);
+  await mod.stop();
   params = { ...next, enabled: false };
-  await register();
+  mod = await start();
+  assert.equal((await register()).error, undefined);
   assert.deepEqual((await setting({ action: "read" })).values, params);
   assert.equal((await deliver("disabled")).result?.result.retryable, false);
-  const registration = mod.calls.filter((call: { params: { target: unknown } }) => targetName(call.params.target) === "notify.channel");
-  assert.equal(registration.at(-1)?.params.args.ready, false);
+  assert.equal(registrations.at(-1)?.ready, false);
 
 } finally { await mod.stop(); }
 console.log("binding, authorization, replay, approval, images, relay and entry integration passed");
