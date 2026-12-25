@@ -187,8 +187,8 @@ function ownerHash(binding: QqBinding) {
 async function readKernelSecret() {
   try { return (await chrona.secret({ name: "qq_bot" })).value.clientSecret || undefined; }
   catch (error) {
-    log("qq.credential_unavailable", { error: (error as { code?: string }).code ?? "read_failed" });
-    return undefined;
+    if (error instanceof ModelError && error.reason === "unconfigured") return undefined;
+    throw error;
   }
 }
 function parseSettings(raw: unknown): QqSettings {

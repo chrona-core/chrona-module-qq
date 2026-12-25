@@ -42,7 +42,7 @@
 
 | `QQ-019` | 模块经内核批准请求私聊回复 | `reply` | 返回 delivered，支持显式 text 或 markdown，附文件链接或网页查看提示；关联原消息，否则进入 Notify outbox | 未绑定或工作区不匹配返回 unbound，格式非法拒绝，未知投递不触发猜测重放；直接工具权限和回执专项待补 | `Unit` `integration/qq-relay.bun.test.ts`（file links open the conversation on the web; without a public URL the reply says so，断言链接与提示）；`Integration` `integration/qq-loopback.bun.test.ts`（`[QQ-019]`，实际 SDK 工具 handler 验证工作区拒绝、格式校验、原消息 text 被动回复、附件提示、markdown 未知投递不进入 outbox、无原消息时按原格式和收件人提交 Notify）；Kernel `policy: ask` 的直接工具授权专项待补 | `implemented` |
 | `QQ-020` | QQ 入站消息携带引用 | 发送 Chat 消息，或在当前 Run 调用 `quote` | 已证实的文本随用户输入传递；否则传不透明标志。仅当前 Run 的原请求、会话和绑定匹配时可按标志补查 | 已知跨会话引用被拒绝；未知标志、无 Run、身份不符或已结束返回不可用 | `Integration` [qq-loopback.bun.test.ts](../integration/qq-loopback.bun.test.ts)（`[QQ-020]`，真实 QQ handler 和 Chat 存储，合成平台与工具调用身份） | `tested` |
-| `QQ-021` | QQ 启动或依赖变化 | 内核发送 `register` | 向已绑定的 Notify 挂载回调并登记当前绑定和就绪状态，重复登记保留网关连接。未绑定 Notify 时跳过 | 挂载或登记失败返回内核，由内核重试。运行中绑定变化主动上报，失败后随绑定刷新恢复 | `Integration` `regression-test.ts`、`integration/qq-loopback.bun.test.ts`（`[QQ-021]`，登记失败与重试、连接复用及换绑上报） | `tested` |
+| `QQ-021` | QQ 启动或依赖变化 | 内核发送 `register` | 向已绑定的 Notify 挂载回调并登记当前绑定和就绪状态，重复登记保留网关连接。未绑定 Notify 时跳过 | 未配置凭据时正常登记为未就绪。启用后读取凭据异常、挂载或登记失败时，由内核重试。同一进程重试可恢复网关。运行中绑定变化主动上报，失败后随绑定刷新恢复 | `Integration` `test.ts`、`regression-test.ts`、`integration/qq-loopback.bun.test.ts`（`[QQ-021]`，未配置、读取失败后恢复、登记重试、连接复用及换绑上报） | `tested` |
 
 ---
 

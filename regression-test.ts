@@ -93,7 +93,10 @@ const start = () => startModule("offline-harness.ts", { stubs: {
     if (failMount && args.tool === "deliver") throw new Error("Mount unavailable");
     return { callbackId: `mounted-${args.tool}` };
   },
-  "secrets.get": () => { credentialReads++; return { value: { clientSecret: "fake-next-secret" } }; },
+  "secrets.get": () => {
+    if (++credentialReads === 1) throw new Error("Credential read failed");
+    return { value: { clientSecret: "fake-next-secret" } };
+  },
   "notify.channel": args => {
     registrations.push(args);
     return rejectChannel ? { error: "unavailable", message: "Channel unavailable" } : { ready: args.ready };
@@ -105,8 +108,11 @@ try {
   const time = now.toISOString();
   const register = (settings = params) => mod.send({ trigger: { kind: "register", id: "register", firedAt: time }, now: time, params: settings });
   assert.match((await register({ ...params, appId: "bad" })).error!, /AppID/);
+  assert.equal((await register()).error, "Credential read failed");
+  assert.equal(registrations.length, 0);
   assert.equal((await register()).error, "Channel unavailable");
   assert.equal(registrations.length, 1);
+  assert.equal(registrations[0]?.ready, true);
   assert.equal(await Bun.file(join(data, "status.json")).exists(), false);
   const deliver = async (key: string, extra: Record<string, unknown> = {}) => mod.send({ trigger: { kind: "tool", id: "deliver", firedAt: now.toISOString(), args: { key, title: "Title", body: "**markdown**", recipient: `chrona_qq:${binding.openid}`, ...extra }, caller: { kind: "module", module: "notify", moduleId: "notify", hash: "h" } }, now: now.toISOString(), params: {} });
   assert.equal((await deliver("explicit", { format: "markdown" })).result?.result.outcome, "accepted");
@@ -120,7 +126,7 @@ try {
   assert.equal((await register()).error, undefined);
   assert.equal(registrations.length, 2);
   assert.equal(registrations.at(-1)?.binding, approvalBinding(binding));
-  assert.equal(credentialReads, 1);
+  assert.equal(credentialReads, 2);
   for (const format of [null, "html", 3]) {
     const invalid = (await deliver("bad", { format })).result?.result;
     assert.equal(invalid.outcome, "rejected"); assert.match(invalid.error, /^invalid:/);
@@ -166,6 +172,7 @@ try {
   params = { ...next, enabled: false };
   mod = await start();
   assert.equal((await register()).error, undefined);
+  assert.equal(mod.calls.some(call => call.params.target === "secrets.get"), false);
   assert.deepEqual((await setting({ action: "read" })).values, params);
   assert.equal((await deliver("disabled")).result?.result.retryable, false);
   assert.equal(registrations.at(-1)?.ready, false);
